@@ -1,0 +1,12 @@
+2026-03-01T09:00:03Z intranet CMD uid=alice pid=2201 exe=/usr/bin/bash args=-l
+2026-03-01T09:02:14Z intranet CMD uid=bob pid=2240 exe=/usr/bin/python3 args=report.py
+2026-03-01T09:12:20Z intranet CMD uid=carol pid=2288 exe=/usr/bin/vim args=notes.txt
+2026-03-01T09:21:40Z intranet CMD uid=dave pid=2310 exe=/usr/bin/bash args=-l
+2026-03-01T09:48:35Z intranet CMD uid=svc_backup pid=2402 exe=/usr/bin/sudo args=-i
+2026-03-01T09:52:20Z intranet CMD uid=svc_backup pid=2418 exe=/usr/bin/ssh args=fileserver.intranet
+2026-03-01T09:58:45Z intranet CMD uid=svc_backup pid=2431 exe=/usr/bin/tar args=-czf /tmp/a.tgz /srv/finance
+2026-03-01T10:05:20Z intranet CMD uid=dave pid=2510 exe=/usr/bin/sudo args=-i
+2026-03-01T10:33:02Z intranet CMD uid=bob pid=2588 exe=/usr/bin/python3 args=etl.py
+2026-03-01T11:04:00Z intranet CMD uid=carol pid=2640 exe=/usr/bin/vim args=plan.txt
+2026-03-01T11:20:10Z intranet CMD uid=bob pid=2671 exe=/usr/bin/bash args=-l
+2026-03-01T11:41:00Z intranet CMD uid=carol pid=2702 exe=/usr/bin/bash args=-l

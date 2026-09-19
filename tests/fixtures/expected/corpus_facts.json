@@ -1,0 +1,19 @@
+{
+  "files": {
+    "auth.log": { "line_count": 24, "attack_line_count": 6 },
+    "process.log": { "line_count": 12, "attack_line_count": 3 }
+  },
+  "total_line_count": 36,
+  "total_attack_line_count": 9,
+  "benign_line_count": 27,
+  "attack_run_ids": ["r1"],
+  "events_per_step": {
+    "T1110.001": 2,
+    "T1078": 3,
+    "T1021.004": 2,
+    "T1048": 2
+  },
+  "attacker_ip": "203.0.113.44",
+  "compromised_account": "svc_backup",
+  "benign_accounts": ["alice", "bob", "carol", "dave"]
+}

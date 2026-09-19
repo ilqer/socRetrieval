@@ -1,0 +1,57 @@
+"""Every error this project raises descends from BakeoffError.
+
+An except clause either names a type from this module or re-raises. A bare `except Exception: pass`
+in a data path loses runs without anyone finding out why.
+"""
+
+
+class BakeoffError(Exception):
+    """Root of the project's exception hierarchy."""
+
+
+class InvalidConfigurationError(BakeoffError):
+    """A configuration or protocol value is absent, malformed, or of the wrong type."""
+
+
+class UnknownProtocolParameterError(InvalidConfigurationError):
+    """A protocol path was requested that config/protocol.toml does not define."""
+
+
+class UnknownArmError(InvalidConfigurationError):
+    """An arm identifier was requested that no module has registered."""
+
+
+class CorpusNotAvailableError(BakeoffError):
+    """A corpus was requested that is not present under the data root."""
+
+
+class ChecksumMismatchError(BakeoffError):
+    """A downloaded corpus does not match the digest pinned in config/corpora.toml."""
+
+
+class IndexBuildError(BakeoffError):
+    """An index could not be built from the events it was given."""
+
+
+class EmptyGoldSetError(BakeoffError):
+    """A query's gold set is empty at a rung where the query is expected to be answerable."""
+
+
+class RungNestingViolationError(BakeoffError):
+    """A smaller rung contains an event that the larger rung does not."""
+
+
+class BedrockMissingAtMinimumRungError(BakeoffError):
+    """A query's seed events or hard negatives are absent at its minimum rung."""
+
+
+class VerdictSchemaViolationError(BakeoffError):
+    """A generator returned output that is not a valid verdict."""
+
+
+class ConfigHashMismatchError(BakeoffError):
+    """Results computed under different config hashes were about to be pooled."""
+
+
+class SelectionSplitViolationError(BakeoffError):
+    """A configuration was about to be selected using the reporting split."""

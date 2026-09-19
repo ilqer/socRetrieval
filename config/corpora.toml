@@ -1,0 +1,81 @@
+# Corpus manifest. This file is a manifest, not data: no corpus is stored in this repository and
+# none is downloaded by the test suite.
+#
+# Checksums are trust-on-first-use and then pinned. `bakeoff corpus fetch` computes the digest of
+# what it downloaded; while `sha256 = "pending"` it prints the digest and asks for it to be written
+# here, and from then on a mismatch is a hard failure. A corpus whose digest is still "pending"
+# may not enter a recorded run, because §4.7 requires the corpus version to be part of the run's
+# config hash.
+#
+# Sizes are compressed download sizes. Unpacked sizes are larger and are measured on arrival.
+
+[corpora.ait_lds]
+name = "AIT-LDS"
+version = "2.1"
+role = "primary"
+rungs = [1000, 10000, 100000]
+record_id = "zenodo:19483937"
+url = "https://zenodo.org/records/19483937"
+archive_filter = "*_no-pcaps.zip"
+licence = "CC-BY-NC-SA-4.0"
+compressed_bytes = 6_914_000_000
+sha256 = "pending"
+requires_registration = false
+notes = "Eight testbeds without pcaps. The full set with pcaps is 137.1 GB and is not fetched. Superseded record for v2.0 is zenodo:5789064. Supports all three query classes directly."
+
+[corpora.cam_lds]
+name = "CAM-LDS"
+version = "1.0"
+role = "chain_and_precedent_gold"
+rungs = [1000, 10000]
+record_id = "zenodo:18390560"
+url = "https://zenodo.org/records/18390560"
+archive_filter = "manifestations_raw.zip"
+licence = "CC-BY-4.0"
+compressed_bytes = 7_957_000_000
+sha256 = "pending"
+requires_registration = false
+notes = "Resolves to zenodo:18861762. Technique-labelled steps make it the main source for CHAIN and PRECEDENT gold, and it ships the IDS alerts that control C2 scores. PCAPs (zenodo:18701094, 182 GB) are not fetched. 45 of 243 steps produce no log events after filtering, which makes them natural null queries."
+
+[corpora.lanl_cyber1]
+name = "LANL Comprehensive Multi-Source Cyber-Security Events"
+version = "cyber1"
+role = "organic_background_realism_check"
+rungs = [100000]
+record_id = "lanl:cyber1"
+url = "https://csr.lanl.gov/data/cyber1/"
+archive_filter = "auth.txt.gz proc.txt.gz flows.txt.gz dns.txt.gz redteam.txt.gz"
+licence = "CC0"
+compressed_bytes = 12_885_000_000
+sha256 = "pending"
+requires_registration = true
+registration_instructions = "Email the address on the dataset page stating the intended use, and wait for access. The fetcher never attempts this; place the files under the data root by hand and re-run fetch to record the digest."
+notes = "Organic benign background, which no testbed corpus has. Supports POINT LOOKUP and CHAIN; thin for PRECEDENT because it is largely one behaviour type with de-identified fields."
+
+[corpora.loghub_2]
+name = "LogHub-2.0"
+version = "2.0"
+role = "template_mining_validation"
+rungs = []
+record_id = "zenodo:8275861"
+url = "https://zenodo.org/records/8275861"
+archive_filter = "*"
+licence = "CC-BY-4.0"
+compressed_bytes = 1_041_000_000
+sha256 = "pending"
+requires_registration = false
+notes = "Validates Drain3 parsing accuracy before Drain3 touches the primary corpus. A BGL/Spirit audit found 7.4% mislabelled templates, 98.2% of them false negatives."
+
+[corpora.loghub]
+name = "LogHub"
+version = "1.0"
+role = "optional_arm_validation"
+rungs = []
+record_id = "zenodo:8196385"
+url = "https://zenodo.org/records/8196385"
+archive_filter = "Linux.tar.gz Apache.tar.gz Mac.tar.gz"
+licence = "CC-BY-4.0"
+compressed_bytes = 10_000_000
+sha256 = "pending"
+requires_registration = false
+notes = "Optional directional replication of the only log-domain datapoint for P1/P2, to check that our arm implementations behave the way the literature says. Windows (1.67 GB compressed, 26.09 GB raw) is not fetched."

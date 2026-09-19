@@ -1,0 +1,40 @@
+[importlinter]
+root_package = bakeoff
+include_external_packages = True
+
+[importlinter:contract:layers]
+name = Layered architecture
+type = layers
+layers =
+    bakeoff.entrypoints
+    bakeoff.adapters
+    bakeoff.application
+    bakeoff.domain
+
+[importlinter:contract:domain-is-pure]
+name = Domain performs no input or output
+type = forbidden
+source_modules =
+    bakeoff.domain
+forbidden_modules =
+    argparse
+    http
+    os
+    pathlib
+    socket
+    subprocess
+    tomllib
+    urllib
+
+[importlinter:contract:application-is-transport-free]
+name = Application knows no transport or storage technology
+type = forbidden
+source_modules =
+    bakeoff.application
+forbidden_modules =
+    argparse
+    duckdb
+    pyarrow
+    socket
+    subprocess
+    urllib

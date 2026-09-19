@@ -1,0 +1,24 @@
+2026-03-01T09:00:01Z intranet sshd[1201]: Accepted password for alice from 10.1.0.15 port 51102 ssh2
+2026-03-01T09:00:05Z intranet sudo: alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/apt update
+2026-03-01T09:02:11Z intranet sshd[1213]: Accepted password for bob from 10.1.0.22 port 49220 ssh2
+2026-03-01T09:05:40Z intranet systemd-logind[880]: New session 412 of user bob
+2026-03-01T09:11:02Z intranet sshd[1240]: Accepted publickey for carol from 10.1.0.31 port 52880 ssh2
+2026-03-01T09:12:15Z intranet sudo: carol : TTY=pts/2 ; PWD=/srv ; USER=root ; COMMAND=/usr/bin/systemctl status nginx
+2026-03-01T09:20:00Z intranet systemd-logind[880]: Removed session 409 of user alice
+2026-03-01T09:21:33Z intranet sshd[1266]: Accepted password for dave from 10.1.0.44 port 43118 ssh2
+2026-03-01T09:30:12Z intranet systemd-logind[880]: Removed session 412 of user bob
+2026-03-01T09:41:09Z intranet systemd-logind[880]: Removed session 415 of user carol
+2026-03-01T10:02:44Z intranet sshd[1390]: Accepted password for alice from 10.1.0.15 port 51330 ssh2
+2026-03-01T10:05:17Z intranet sudo: dave : TTY=pts/3 ; PWD=/home/dave ; USER=root ; COMMAND=/usr/bin/journalctl -u cron
+2026-03-01T10:15:50Z intranet systemd-logind[880]: Removed session 418 of user dave
+2026-03-01T10:31:02Z intranet sshd[1442]: Accepted password for bob from 10.1.0.22 port 49510 ssh2
+2026-03-01T10:44:26Z intranet systemd-logind[880]: Removed session 424 of user alice
+2026-03-01T11:03:38Z intranet sshd[1501]: Accepted publickey for carol from 10.1.0.31 port 53044 ssh2
+2026-03-01T11:19:04Z intranet systemd-logind[880]: Removed session 427 of user bob
+2026-03-01T11:40:51Z intranet systemd-logind[880]: Removed session 431 of user carol
+2026-03-01T09:47:02Z intranet sshd[1302]: Failed password for invalid user admin from 203.0.113.44 port 40122 ssh2
+2026-03-01T09:47:04Z intranet sshd[1303]: Failed password for invalid user root from 203.0.113.44 port 40126 ssh2
+2026-03-01T09:47:09Z intranet sshd[1305]: Accepted password for svc_backup from 203.0.113.44 port 40131 ssh2
+2026-03-01T09:48:31Z intranet sudo: svc_backup : TTY=pts/7 ; PWD=/ ; USER=root ; COMMAND=/bin/bash -i
+2026-03-01T09:52:14Z intranet sshd[1319]: Accepted publickey for svc_backup from 10.1.0.9 port 44012 ssh2
+2026-03-01T09:58:40Z intranet sshd[1319]: Transferred 482113024 bytes to 203.0.113.44 for user svc_backup

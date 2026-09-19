@@ -1,0 +1,684 @@
+# Frozen evaluation protocol.
+#
+# This file is the single machine-readable copy of every constant the benchmark holds in common.
+# Nothing in bakeoff/ redeclares a value that lives here. A bare numeric literal appearing in
+# domain/ or adapters/ where one of these belongs is a defect, not a style opinion.
+#
+# Every entry has the same shape:
+#
+#   value   the value the code uses
+#   sweep   the set to sweep, when the knob is a benchmark variable  (optional)
+#   status  "frozen"            decided, held constant across all arms
+#           "benchmark_variable" no log-data evidence; the value is a start point, not a finding
+#           "no_evidence"        nothing in the evidence base speaks to it at all
+#   source  the evidence-report row or section, and the paper IDs behind it
+#
+# "start value" entries are a place to begin. Reporting one as a finding is a category error.
+
+[protocol]
+version = "1.0.0"
+frozen_on = "2026-09-18"
+derived_from = "Evidence Report §3 (parameter defaults, rows 1-40) and §4 (evaluation protocol)"
+
+# ---------------------------------------------------------------------------------------------
+# Query classes
+# ---------------------------------------------------------------------------------------------
+
+[query_classes]
+value = ["POINT_LOOKUP", "PRECEDENT", "CHAIN"]
+status = "frozen"
+source = "§4.3 · results are reported per class and never pooled (§4.8)"
+
+# ---------------------------------------------------------------------------------------------
+# Corpus rungs and subsampling
+# ---------------------------------------------------------------------------------------------
+
+[corpus.rung_sizes]
+value = [1000, 10000, 100000]
+status = "frozen"
+source = "§4.2"
+
+[corpus.rungs_are_nested]
+value = true
+status = "frozen"
+source = "§4.2 · 1k subset of 10k subset of 100k, one corpus, one seed; larger rungs only add background [2607.26497 §3.3]"
+
+[corpus.subsample_unit]
+value = "whole_unit"
+sweep = ["benign_session", "labelled_attack_step"]
+status = "frozen"
+source = "§4.2 · line-level random sampling destroys sessions and chains [our inference]"
+
+[corpus.anomaly_ratio_policy]
+value = "native_event_level_measured_at_download"
+status = "frozen"
+source = "§4.2 · the ~2% in [2602.06777] is session level; 4 of 8 AIT-LDS testbeds have high scan volume, which inflates event-level ratios [web]"
+
+[corpus.minimum_events_per_attack_step_at_smallest_rung]
+value = 1
+status = "frozen"
+source = "§4.2 design tension · keep >=1 event per labelled step of one run in the 1k bedrock, down-sample high-volume steps (scans) inside the budget, record per-step retention in the manifest"
+
+[corpus.subsample_seed]
+value = 20260918
+status = "frozen"
+source = "§4.2 · the three rungs are drawn from one corpus with ONE seed; changing it invalidates nesting and every stored rung manifest"
+
+[corpus.gold_is_computed_per_rung]
+value = true
+status = "frozen"
+source = "§4.2 · gold is a function gold(query, rung), never a stored list; any stored gold set is a bug"
+
+# ---------------------------------------------------------------------------------------------
+# Chunking and serialisation
+# ---------------------------------------------------------------------------------------------
+
+[chunking.index_unit]
+value = "normalised_event"
+sweep = ["normalised_event", "entity_session_window", "fixed_25_line_window"]
+status = "benchmark_variable"
+source = "§3 r1 · no log retrieval ablation exists; aggregation chunk [2603.18196], execution units [2602.07303], 25 lines [2605.18015]"
+
+[chunking.session_window_key]
+value = ["host", "process", "user"]
+status = "frozen"
+source = "§3 r2 · [2602.06777]"
+
+[chunking.session_inactivity_split_minutes]
+value = 5
+sweep = [5, 30, 60]
+status = "benchmark_variable"
+source = "§3 r2 · 5 min [2603.18196], 30 min [2603.23459], 3600 s [2411.10279]; only log-derived sessioning rules available"
+
+[chunking.character_or_token_count_chunking]
+value = "never"
+status = "frozen"
+source = "§3 r3 · P7(a) [2506.17277][2603.25333][2501.01880]"
+
+[chunking.overlap_lines]
+value = 0
+status = "frozen"
+source = "§3 r4 · event and session units have natural boundaries; applies only to the fixed-window variant"
+
+[chunking.fixed_window_overlap_lines]
+value = 3
+status = "frozen"
+source = "§3 r4 · 3 of 25 lines [2605.18015] (logs, not ablated); 0% best and >20% overlap costs 40% precision [2506.17277]"
+
+[serialisation.event_rendering]
+value = "key_value_fields_in_fixed_order_then_raw_line"
+sweep = ["raw_only", "normalised_fields_then_raw"]
+status = "benchmark_variable"
+source = "§3 r5 · normalising into structured records enabled literal matching [2605.15184]; a canonical schema survived column renaming, F1 0.000 vs 0.233-0.358 [2603.23459]"
+
+# ---------------------------------------------------------------------------------------------
+# Dense retrieval
+# ---------------------------------------------------------------------------------------------
+
+[dense.embedding_model]
+value = "Qwen3-Embedding-0.6B"
+sweep = ["Qwen3-Embedding-0.6B", "nomic-embed-text", "all-mpnet-base-v2", "bge-m3"]
+status = "benchmark_variable"
+source = "§3 r6 · strongest locally runnable model with prior use, Apache-2.0 [web]; nomic lost to keyword on logs [2605.18015]. Never use MLM-only domain models: ChemBERTa nDCG@10 0.0000 [2506.17277]"
+
+[dense.vector_dimensions]
+value = 1024
+sweep = [512, 1024]
+status = "frozen"
+source = "§3 r7 · native, no Matryoshka truncation; 512 only if memory forces it. Memory is not binding at 100k (~0.41 GB) [our inference]"
+
+[dense.similarity_metric]
+value = "cosine_on_l2_normalised"
+status = "frozen"
+source = "§3 r8 · follow the model's training objective; cosine [2603.18196], IndexFlatIP [2604.01733]"
+
+[dense.search_type]
+value = "exact_flat"
+status = "frozen"
+source = "§3 r9 · P8 removes approximation as a variable; no ANN, no quantization. int8 costs -1.90 and binary -6.87 macro [2606.22778]"
+
+[dense.query_instruction_prefix]
+value = { POINT_LOOKUP = false, PRECEDENT = true, CHAIN = false }
+sweep = [true, false]
+status = "benchmark_variable"
+source = "§3 r10 · sources conflict: -12.30% on technical prose, +14.72% on code [2604.17778]; logs sit between. Sweep on/off per class"
+
+[dense.query_rewriting]
+value = "off"
+status = "frozen"
+source = "§3 r11 · HyDE R@5 0.587->0.544; multi-query 0.640 vs BM25 0.644 for 3 extra LLM calls [2604.01733]; rewriter off in 71-90% of best configs [2605.30029]. Invented identifiers would become retrieval noise [our inference]"
+
+[dense.contextual_retrieval_prefix]
+value = "off"
+status = "frozen"
+source = "§3 r12 · +2.2 pp R@5 on hybrid [2604.01733] but one LLM call per indexed unit is 100k calls at the top rung [our inference]. Late ablation only"
+
+# ---------------------------------------------------------------------------------------------
+# Lexical retrieval
+# ---------------------------------------------------------------------------------------------
+
+[lexical.implementation]
+value = "bm25s"
+status = "frozen"
+source = "§3 r15 · method='lucene' with a custom tokenizer. Must be real BM25, not a database ts_rank (the P2 confound) [our inference]"
+
+[lexical.k1]
+value = 1.2
+sweep = [0.9, 1.2, 1.5, 2.0]
+status = "benchmark_variable"
+source = "§3 r13 · rank_bm25 and Elasticsearch defaults [2604.01733][web]"
+
+[lexical.b]
+value = 0.75
+sweep = [0.3, 0.5, 0.75, 1.0]
+status = "benchmark_variable"
+source = "§3 r13 · b controls length normalisation and event lengths vary widely, auditd lines against PowerShell blocks [our inference]"
+
+[lexical.analyzer]
+value = "lowercase_no_stemming_no_stopwords"
+status = "frozen"
+source = "§3 r14 · 'simple' dictionary to protect IPs, hostnames and hex codes [2605.18015]"
+
+[lexical.token_split_characters]
+value = ['"', "'", "=", ",", ";", ":", "(", ")", "[", "]", "{", "}", "<", ">"]
+status = "frozen"
+source = "§3 r14 · split on whitespace plus these"
+
+[lexical.token_preserved_characters]
+value = [".", "-", "_", "/", '\', "@"]
+status = "frozen"
+source = "§3 r14 · kept inside tokens so IPs, GUIDs, hashes, paths and user@domain stay whole"
+
+[lexical.emit_subtokens]
+value = false
+sweep = [true, false]
+status = "benchmark_variable"
+source = "§3 r14 · variant also emits sub-tokens split on the preserved characters. Part of the arm's definition (P8)"
+
+# ---------------------------------------------------------------------------------------------
+# Hybrid fusion — the whole grid runs in mode R, so sweep all of it
+# ---------------------------------------------------------------------------------------------
+
+[fusion.method]
+value = "rrf"
+sweep = ["rrf", "convex_combination_min_max_normalised"]
+status = "benchmark_variable"
+source = "§3 r23 · RRF on logs [2605.18015]; convex at alpha 0.5 scored 0.726 against RRF 0.695 on tables [2604.01733]"
+
+[fusion.rrf_k]
+value = 60
+sweep = [10, 30, 60]
+status = "benchmark_variable"
+source = "§3 r24 · k=10 0.716 against k=60 0.695 [2604.01733]; 60 used but not ablated [2605.18015][2602.00296]. Literature range, named at each end"
+
+[fusion.convex_dense_weight]
+value = 0.5
+sweep = [0.0, 0.25, 0.5, 0.75, 1.0]
+status = "benchmark_variable"
+source = "§3 r25 · sources conflict: 0.5 best and 0.9 collapses to ~0.61 [2604.01733], extremes often best [2605.30029]. 0.0 and 1.0 are the pure lexical and pure dense legs"
+
+# ---------------------------------------------------------------------------------------------
+# Reranking
+# ---------------------------------------------------------------------------------------------
+
+[rerank.candidate_pool_size]
+value = 100
+status = "frozen"
+source = "§3 r20 · 20 -> R@5 0.458, 50 -> 0.826, 100 -> 0.888 [2604.01733]. Below 50 the reranker never sees the gold item"
+
+[rerank.model]
+value = "Qwen3-Reranker-0.6B"
+sweep = ["Qwen3-Reranker-0.6B", "bge-reranker-v2-m3"]
+status = "benchmark_variable"
+source = "§3 r21 · macro nDCG@10 68.03 against 63.07 on fixed candidates, best dense on the same candidates 65.51 [2606.22778]. Rerankers can score below dense"
+
+[rerank.output_depth]
+value = "class_top_k"
+status = "frozen"
+source = "§3 r22 · the post-rerank curve flattens, R@5 0.816 -> R@10 0.861 [2604.01733]"
+
+# ---------------------------------------------------------------------------------------------
+# Evidence handed to the generator
+# ---------------------------------------------------------------------------------------------
+
+[top_k.POINT_LOOKUP]
+value = 5
+sweep = [2, 3, 4, 5, 6, 7]
+status = "frozen"
+source = "§3 r16 · single-hop is flat beyond ~5 (P6); peak 2-5 [2511.04502], 3-5 [2412.15605], plateau at 7 [2604.17778]"
+
+[top_k.CHAIN]
+value = 10
+sweep = [10, 20, 50]
+status = "frozen"
+source = "§3 r17 · multi-hop needs depth (P6); +8.3-11.9 pts at 10 [2607.26497], ~27 chunks [2502.11371], k=50 [2605.30029]"
+
+[top_k.PRECEDENT]
+value = 10
+sweep = [5, 10, 20]
+status = "no_evidence"
+source = "§3 r18 · nothing in the evidence base speaks to this"
+
+[evidence.ordering]
+value = "chronological_by_timestamp"
+sweep = ["chronological_by_timestamp", "similarity_order"]
+status = "frozen"
+source = "§3 r26 · order preservation is worth +6.03 F1 / +7.43% [2409.01666]; order carries causality in chains [our inference]"
+
+[evidence.matched_token_budget_comparison]
+value = true
+status = "frozen"
+source = "§3 r19 · every arm is reported at its native k AND at a matched evidence-token budget per class. GraphRAG's multi-hop lead vanished at matched tokens [2502.11371]"
+
+[evidence.per_event_token_cap]
+value = 512
+status = "no_evidence"
+source = "§6 D4 · a per-event token cap with a visible truncation marker is required [2606.25533], but no source gives a number. Event lengths vary widely, from auditd lines to PowerShell blocks"
+
+[evidence.ranked_list_depth_mode_r]
+value = 100
+status = "frozen"
+source = "§4.1 · every arm except A0, A5 and A6 emits a top-100 ranked list of event ids"
+
+# ---------------------------------------------------------------------------------------------
+# Template mining (Drain3) — shared preprocessing, and an ablation in its own right
+# ---------------------------------------------------------------------------------------------
+
+[template_mining.strategy]
+value = "mask_first"
+status = "frozen"
+source = "§3 r27 · 68% of false alarms come from under-masking; PA 97.63% with masks [2604.20553]; regex masking 0.959 against Drain templates 0.902 [2411.08561]. The default digit heuristic fails on composite identifiers (P5(b))"
+
+[template_mining.similarity_threshold]
+value = 0.4
+sweep = [0.4, 0.5]
+status = "benchmark_variable"
+source = "§3 r28 · 0.4 [2604.20553] to 0.5 [2307.16714]; 0.4 is also the package default [web]. Neither was tuned on security logs. Without masks these defaults produced PA 0.3353. Validate on LogHub-2.0 before it touches the primary corpus"
+
+[template_mining.tree_depth]
+value = 4
+sweep = [4, 5]
+status = "benchmark_variable"
+source = "§3 r29 · 4 [2307.16714] to 5 [2604.20553]; 4 is also the package default [web]"
+
+[template_mining.max_children]
+value = 100
+status = "frozen"
+source = "§3 r30 · the only value reported [2604.20553]"
+
+[template_mining.index_use]
+value = "add_template_id_and_params_as_fields"
+sweep = ["raw", "raw_plus_template", "template_plus_params", "template_only"]
+status = "frozen"
+source = "§3 r31 · P5(c'). Never replace raw text: template-only inputs lose information [2307.16714][2411.08561][2604.12218]. The sweep is the P5 ablation ladder"
+
+[[template_mining.masks]]
+name = "ipv4"
+pattern = '\b(?:\d{1,3}\.){3}\d{1,3}\b'
+placeholder = "<IP>"
+
+[[template_mining.masks]]
+name = "ipv6"
+pattern = '\b(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4}\b'
+placeholder = "<IPV6>"
+
+[[template_mining.masks]]
+name = "mac"
+pattern = '\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b'
+placeholder = "<MAC>"
+
+[[template_mining.masks]]
+name = "uuid"
+pattern = '\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b'
+placeholder = "<UUID>"
+
+[[template_mining.masks]]
+name = "hash"
+pattern = '\b[0-9A-Fa-f]{32}\b|\b[0-9A-Fa-f]{40}\b|\b[0-9A-Fa-f]{64}\b'
+placeholder = "<HASH>"
+
+[[template_mining.masks]]
+name = "composite_id"
+pattern = '\b[A-Za-z]+_-?\d+\b'
+placeholder = "<ID>"
+
+[[template_mining.masks]]
+name = "hex"
+pattern = '\b0[xX][0-9A-Fa-f]{8,}\b|\b[0-9A-Fa-f]{8,}\b'
+placeholder = "<HEX>"
+
+[[template_mining.masks]]
+name = "email"
+pattern = '\b[\w.+-]+@[\w-]+\.[\w.-]+\b'
+placeholder = "<EMAIL>"
+
+[[template_mining.masks]]
+name = "url"
+pattern = '\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+'
+placeholder = "<URL>"
+
+[[template_mining.masks]]
+name = "path"
+pattern = '(?:/[\w.-]+){2,}|[A-Za-z]:\\(?:[\w.-]+\\?)+'
+placeholder = "<PATH>"
+
+[[template_mining.masks]]
+name = "number"
+pattern = '\b\d+\b'
+placeholder = "<NUM>"
+
+# Mask order matters: typed masks run before the generic hex and number masks, or an IP becomes
+# three <NUM> tokens and the template collapses into a different one. The ordering above is the
+# contract; changing it changes every template id and therefore every config hash.
+
+# ---------------------------------------------------------------------------------------------
+# Generation
+# ---------------------------------------------------------------------------------------------
+
+[generator.temperature]
+value = 0.0
+status = "frozen"
+source = "§3 r32 · held constant [2603.06422][2510.25997][2607.26497]"
+
+[generator.max_output_tokens]
+value = 4000
+status = "frozen"
+source = "§3 r33 · 2000 caused truncated answers on SOC logs [2603.18196] — the only log datapoint"
+
+[generator.abstention_threshold]
+value = "calibrate_on_null_queries_in_mode_r"
+status = "no_evidence"
+source = "§3 r39 · no evidence on logs. Correct refusals are reported separately and calibrated refusal earns credit [2606.20898]"
+
+# ---------------------------------------------------------------------------------------------
+# Arm-specific parameters
+# ---------------------------------------------------------------------------------------------
+
+[arms.a0_long_context_eligibility]
+value = "corpus_plus_prompt_within_model_window"
+status = "frozen"
+source = "§3 r34 · P3 condition. Log the token count; fall back to a template table otherwise. 8B degrades by 85k [2412.15605]; closed models hold to 128k [2509.21865]; long context wins at ~248k [2606.20898]"
+
+[arms.a5_text_to_query]
+value = { schema_tool_sample_rows = 3, value_probe = "SELECT DISTINCT col ... ILIKE '%term%'", execution_returns = "count_plus_first_3_rows", log_every_query = true }
+status = "frozen"
+source = "§3 r37 · the only agentic text-to-SQL evidence: 1.51 SQL calls per query at 91.4% [2510.25997]"
+
+[arms.a6_agent]
+value = { forced_first_call = "bm25_search(raw_question)", results_per_call = 5, call_budget = 80, tool_output_delivery = "inline_in_context" }
+status = "frozen"
+source = "§3 r35, r36 · agent+BM25 69.4 against a file agent's 36.9; a raw agent exhausts the 80-call budget on 31% of questions at full scale [2607.26497]. File redirection of tool output costs up to -37.9 pp [2605.15184]"
+
+[arms.chain_neighbour_expansion]
+value = "off"
+sweep = ["off", "one_hop_within_session_window"]
+status = "frozen"
+source = "§3 r38 · use only if CHAIN recall is the bottleneck. 2-hop degrades [2411.10279]; 1-hop neighbours are worth +2.09 F1 [2505.06569]"
+
+# ---------------------------------------------------------------------------------------------
+# Controls
+# ---------------------------------------------------------------------------------------------
+
+[controls.c1_classical]
+value = { model = "random_forest", tree_count = 100, max_features = "sqrt", features = "message_count_vectors_per_session_window", split = "chronological_80_20", fallback_window_events = [10, 20] }
+status = "frozen"
+source = "§3 r40 · >=50 trees with sqrt features and window 10-20 [2307.16714]; message-count vectors rank first [2308.08736]; chronological split [2202.04301][2411.08561]. Its features must pass the shortcut check or the control measures contamination"
+
+[controls.c2_rules_floor]
+value = "ids_alerts_shipped_with_the_corpus"
+status = "frozen"
+source = "§2 C2 · default rules miss 78.3% of attack steps, 155 of 198 [2603.04186]. Scored on verdict columns only"
+
+# ---------------------------------------------------------------------------------------------
+# Ground truth
+# ---------------------------------------------------------------------------------------------
+
+[ground_truth.cases_per_class_per_corpus_minimum]
+value = 150
+status = "frozen"
+source = "§4.4 · 150 questions could not resolve 5.73 points but did resolve 17.97 [2607.26497]; 162 questions detected 7.7 points, McNemar p=0.0049 [2606.20898]"
+
+[ground_truth.cases_per_class_per_corpus_target]
+value = 300
+status = "frozen"
+source = "§4.4 · 100-200 pairs stabilised configuration ranking across seeds; beyond 200 the extra benefit was negligible [2605.30029]"
+
+[ground_truth.answerable_malicious_cases_minimum]
+value = 100
+status = "frozen"
+source = "§4.4 · the false-negative rate is computed on positives only, so the positive count sets its resolution"
+
+[ground_truth.null_cases_minimum]
+value = 20
+status = "frozen"
+source = "§4.4"
+
+[ground_truth.null_case_share_target]
+value = 0.15
+status = "frozen"
+source = "§4.3 [our inference] · null cases carry measured value: GraphRAG Global and long context both fail them [2502.11371][2509.21865]"
+
+[ground_truth.hard_negatives_per_query_minimum]
+value = 3
+status = "frozen"
+source = "§4.3 · benign events sharing the anchor's entity but not the answer, kept in the bedrock. Mirrors the same-entity wrong-fact traps in [2607.26497]"
+
+[ground_truth.second_annotator_share]
+value = 0.20
+status = "frozen"
+source = "§4.3 · and >=100 queries overall; report Cohen's kappa ([2604.01733] reports 0.58)"
+
+[ground_truth.second_annotator_minimum_queries]
+value = 100
+status = "frozen"
+source = "§4.3"
+
+[ground_truth.corpus_label_audit_sample]
+value = 200
+status = "frozen"
+source = "§4.3 · sample >=200 unlabelled lines inside attack windows and report the estimated missed-label rate. The LogHub BGL/Spirit audit found 7.4% mislabelled templates, 98.2% of them false negatives [2509.14693]. Arm differences smaller than this rate are not interpretable [our inference]"
+
+[ground_truth.authoring]
+value = "human_writes_or_approves_every_query"
+status = "frozen"
+source = "§4.3 · LLM-drafted queries only if marked in provenance; synthetic queries bias toward their generator's phrasing [2604.17778]"
+
+[ground_truth.precedent_excludes_seed_run]
+value = true
+status = "frozen"
+source = "§4.3 · stops same-run near-duplicates from counting as precedent [our inference]"
+
+# ---------------------------------------------------------------------------------------------
+# Shortcut check (control C3) — runs in mode R per class and rung
+# ---------------------------------------------------------------------------------------------
+
+[shortcut_check.time_proximity_flag_ratio]
+value = 0.90
+status = "frozen"
+source = "§4.3 S1 [our inference] · reaching >=90% of the best arm's Recall@10 by ranking on |ts - anchor.ts| alone means the class is shortcut-solvable. Testbed attacks cluster in time: AIT-LDS attack windows run 44 min to 10 h 18 min inside 4-6 day simulations [web], CAM-LDS uses 15-second inter-step pauses [2603.04186]"
+
+[shortcut_check.same_entity_flag_ratio]
+value = 0.90
+status = "frozen"
+source = "§4.3 S2 [our inference]"
+
+[shortcut_check.single_field_accuracy_flag]
+value = 0.70
+status = "frozen"
+source = "§4.3 S3 · a single-field classifier above 70% accuracy means the field is contaminated (D'hooge et al., cited in [2502.06688])"
+
+[shortcut_check.flagged_queries_are_deleted]
+value = false
+status = "frozen"
+source = "§4.3 · flagged queries are kept and every table reports results with and without the flagged stratum"
+
+# ---------------------------------------------------------------------------------------------
+# Metrics
+# ---------------------------------------------------------------------------------------------
+
+[metrics.recall_at_k]
+value = [1, 5, 10, 20, 50, 100]
+status = "frozen"
+source = "§4.5 · primary for CHAIN at k = 10, 20, 50"
+
+[metrics.hit_at_k]
+value = [1, 5]
+status = "frozen"
+source = "§4.5 · primary for POINT_LOOKUP"
+
+[metrics.ndcg_at_k]
+value = [10]
+status = "frozen"
+source = "§4.5 · binary relevance; primary for PRECEDENT alongside incident recall@10"
+
+[metrics.primary_ranking_metric]
+value = "false_negative_rate"
+status = "frozen"
+source = "§4.8 · a missed intrusion at a satellite operator is not symmetric with a false alarm. Abstentions are reported separately but count as false negatives on gold-malicious cases"
+
+[metrics.llm_judge_in_primary_metrics]
+value = false
+status = "frozen"
+source = "§4.5 · RAGAS context-relevance accuracy was 15.0-36.4% [2311.09476] and LLM judges rewarded style, scoring misrouted answers higher [2605.18015]. Verdicts are structured JSON with cited event ids, so no judge is needed"
+
+# ---------------------------------------------------------------------------------------------
+# Significance
+# ---------------------------------------------------------------------------------------------
+
+[significance.alpha]
+value = 0.05
+status = "frozen"
+source = "§4.6 · two-sided"
+
+[significance.binary_test]
+value = "exact_mcnemar"
+status = "frozen"
+source = "§4.6 · for paired binary outcomes: false negatives, correct abstention, hit@k [2606.20898]"
+
+[significance.continuous_test]
+value = "paired_bootstrap_of_the_mean_difference"
+status = "frozen"
+source = "§4.6 · for recall@k, nDCG@10, step recall [2604.01733][2607.26497]"
+
+[significance.bootstrap_resamples]
+value = 10000
+status = "frozen"
+source = "§4.6 · 95% CI, resampled by seed cluster"
+
+[significance.resample_unit]
+value = "seed_cluster"
+status = "frozen"
+source = "§4.4 · count independent seeds, not paraphrases; paraphrases of one seed form a cluster"
+
+[significance.multiplicity_correction]
+value = "holm_bonferroni_within_cell"
+status = "frozen"
+source = "§4.6 · [2604.01733] used Bonferroni"
+
+[significance.comparisons_are_paired]
+value = true
+status = "frozen"
+source = "§4.6 · on the same queries, within one class x rung x corpus cell"
+
+[significance.mode_e_repeat_count]
+value = 3
+status = "frozen"
+source = "§4.6 [our inference] · repeat mode E three times on a random 20% subset and report within-arm run-to-run SD; [2605.30029] used 3 seeds"
+
+[significance.mode_e_repeat_subset_share]
+value = 0.20
+status = "frozen"
+source = "§4.6"
+
+[significance.tie_threshold_in_standard_deviations]
+value = 2.0
+status = "frozen"
+source = "§4.6 · a difference smaller than twice the measured run-to-run SD is reported as a tie"
+
+[significance.win_rule]
+value = "confidence_interval_excludes_zero_against_every_other_arm"
+status = "frozen"
+source = "§4.6 · otherwise the cell lists the tied set, broken by tokens per case then p95 latency (Pareto framing after [2607.26497]) [our inference]"
+
+# ---------------------------------------------------------------------------------------------
+# Held constant across arms — these feed the config hash
+# ---------------------------------------------------------------------------------------------
+
+[held_constant]
+value = [
+  "generator_model_version",
+  "prompt_template_id",
+  "evidence_block_format",
+  "generator_temperature",
+  "generator_max_output_tokens",
+  "corpus_record_id",
+  "corpus_manifest_hash",
+  "rung_manifest_hash",
+  "subsample_seed",
+  "normalisation_revision",
+  "template_miner_config_hash",
+  "evidence_ordering_rule",
+  "per_event_token_cap",
+  "hardware_profile",
+  "lockfile_hash",
+]
+status = "frozen"
+source = "§4.7 · every run logs a hash of all of this plus the arm's own options. Runs with different hashes are never pooled. This list is the definition; the hash is derived from the frozen run-configuration object, never from a hand-maintained copy of this list"
+
+[reporting.pool_across_classes_rungs_or_corpora]
+value = false
+status = "frozen"
+source = "§4.8 · one table per corpus x class x rung. A single average hides that one arm dominates a class and fails another"
+
+# ---------------------------------------------------------------------------------------------
+# Sweep execution
+#
+# The full cross product of the sweep sets above is 589,824 configurations, which across the nine
+# class x rung cells is 5.3 million runs. Sweep EXTENT is therefore decided per arm, in the phase
+# that builds it, when that arm's real costs are measured rather than estimated.
+#
+# Extent is free. The rules below are not, because they are what keeps two arms with very different
+# sweep extents comparable to each other. An arm that tries 5,120 configurations has more chances
+# to look good than one that tries 12 — unless both pick their winner before looking at the
+# queries they are scored on.
+# ---------------------------------------------------------------------------------------------
+
+[sweep.extent_strategy]
+value = "per_arm_decided_at_build_time"
+status = "frozen"
+source = "Project decision 2026-09-18 · each arm's phase chooses its own sweep once its costs are measured; the chosen extent is recorded, not assumed"
+
+[sweep.tuning_split_share]
+value = 0.30
+status = "frozen"
+source = "Project decision 2026-09-18 · configuration selection happens on the tuning split only. Selecting on the queries you report is the failure this prevents, and it is independent of how large the sweep was"
+
+[sweep.tuning_split_unit]
+value = "seed_cluster"
+status = "frozen"
+source = "§4.4 · paraphrases of one seed form a cluster and must not straddle the split, or the reporting split is contaminated by its own tuning data"
+
+[sweep.tuning_split_seed]
+value = 20260918
+status = "frozen"
+source = "Project decision 2026-09-18 · the split is drawn once per class and corpus and never redrawn; redrawing it after seeing results is selection on the reporting split by another route"
+
+[sweep.reporting_split_used_for_selection]
+value = false
+status = "frozen"
+source = "Project decision 2026-09-18 · the reporting split is touched once, by the winning configuration, after selection is closed"
+
+[sweep.reported_configurations_per_arm_per_cell]
+value = 1
+status = "frozen"
+source = "Project decision 2026-09-18 · one configuration per arm per class x rung reaches the results table. This is what lets §4.6's Holm-Bonferroni correction stay correct: it corrects across arms within a cell, not across the configurations an arm tried internally"
+
+[sweep.selection_metric]
+value = { POINT_LOOKUP = "mrr", PRECEDENT = "ndcg_at_10", CHAIN = "step_recall_at_10" }
+status = "frozen"
+source = "§4.5 · each class's primary mode-R metric, taking the continuous form where the class has both, since a continuous metric ranks configurations and a binary one ties them"
+
+[sweep.record_configurations_tried]
+value = true
+status = "frozen"
+source = "Project decision 2026-09-18 · every run manifest records the arm's full sweep extent and the configurations evaluated. An asymmetry between arms is legitimate but must be visible in the results, not buried in a build phase"
