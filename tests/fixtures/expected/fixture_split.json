@@ -1,0 +1,78 @@
+{
+  "format_version": 1,
+  "protocol_version": "1.0.0",
+  "seed": 20260918,
+  "tuning_share": 0.3,
+  "assignments": [
+    {
+      "query_id": "CH-0001",
+      "corpus": "fixture",
+      "class": "CHAIN",
+      "cluster_id": "CH-0001",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0002",
+      "corpus": "fixture",
+      "class": "CHAIN",
+      "cluster_id": "CH-0001",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0003",
+      "corpus": "fixture",
+      "class": "CHAIN",
+      "cluster_id": "CH-0003",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0001",
+      "corpus": "fixture",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0001",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0002",
+      "corpus": "fixture",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0002",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0003",
+      "corpus": "fixture",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0003",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0004",
+      "corpus": "fixture",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0001",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0005",
+      "corpus": "fixture",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0005",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0001",
+      "corpus": "fixture",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0001",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0002",
+      "corpus": "fixture",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0001",
+      "role": "reporting"
+    }
+  ]
+}

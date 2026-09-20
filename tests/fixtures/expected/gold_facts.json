@@ -1,0 +1,96 @@
+{
+  "rung_sizes": [12, 24, 36],
+  "seed_counts": { "POINT_LOOKUP": 4, "PRECEDENT": 1, "CHAIN": 2 },
+  "null_seed_counts": { "POINT_LOOKUP": 1, "PRECEDENT": 1, "CHAIN": 1 },
+  "queries": {
+    "PL-0001": {
+      "derivation": "source_ip 203.0.113.44 holds auth:19, auth:20, auth:21; the 09:47:02-09:47:04 window (both ends inclusive) keeps only auth:19 and auth:20. No other event in the corpus falls in that window. Both belong to unit r1/T1110.001, which the anchor pins from rung 12.",
+      "is_null": false,
+      "gold_event_ids_by_rung": {
+        "12": ["auth:19", "auth:20"],
+        "24": ["auth:19", "auth:20"],
+        "36": ["auth:19", "auth:20"]
+      }
+    },
+    "PL-0004": {
+      "derivation": "A paraphrase of PL-0001: same predicate, so same gold.",
+      "is_null": false,
+      "gold_event_ids_by_rung": {
+        "12": ["auth:19", "auth:20"],
+        "24": ["auth:19", "auth:20"],
+        "36": ["auth:19", "auth:20"]
+      }
+    },
+    "PL-0002": {
+      "derivation": "svc_backup only ever connects from 203.0.113.44 and 10.1.0.9; 10.1.0.44 is dave's address (auth:8). No event has both, at any rung.",
+      "is_null": true,
+      "gold_event_ids_by_rung": { "12": [], "24": [], "36": [] }
+    },
+    "PL-0003": {
+      "derivation": "Events with process sudo: auth:2 alice, auth:6 carol, auth:12 dave, auth:22 svc_backup, process:5 svc_backup, process:8 dave. Keeping user dave or carol leaves auth:6 (09:12:15), auth:12 (10:05:17), process:8 (10:05:20). Nothing pins them below rung 36, so the query is used at 36 only.",
+      "is_null": false,
+      "gold_event_ids_by_rung": { "36": ["auth:6", "auth:12", "process:8"] }
+    },
+    "PL-0005": {
+      "derivation": "Only process.log lines carry args=; those containing args=-i are process:5 (svc_backup, 09:48:35) and process:8 (dave, 10:05:20). process:7 has args=-czf, which is not args=-i.",
+      "is_null": false,
+      "gold_event_ids_by_rung": { "36": ["process:5", "process:8"] }
+    },
+    "PR-0001": {
+      "derivation": "Step T1078 is labelled only in run r1, the seed's own run. Excluding the seed run leaves nothing, so the query is null by design. Without the exclusion the gold would be auth:21, auth:22, process:5.",
+      "is_null": true,
+      "gold_event_ids_by_rung": { "24": [], "36": [] }
+    },
+    "PR-0002": {
+      "derivation": "A paraphrase of PR-0001: same seed, same empty gold.",
+      "is_null": true,
+      "gold_event_ids_by_rung": { "24": [], "36": [] }
+    },
+    "CH-0001": {
+      "derivation": "All nine labelled events of r1, in time order: auth:19 09:47:02, auth:20 09:47:04, auth:21 09:47:09, auth:22 09:48:31, process:5 09:48:35, auth:23 09:52:14, process:6 09:52:20, auth:24 09:58:40, process:7 09:58:45. Nine attack events only fit the 36 rung.",
+      "is_null": false,
+      "gold_event_ids_by_rung": {
+        "36": [
+          "auth:19",
+          "auth:20",
+          "auth:21",
+          "auth:22",
+          "process:5",
+          "auth:23",
+          "process:6",
+          "auth:24",
+          "process:7"
+        ]
+      },
+      "chain_steps_at_36": [
+        ["T1110.001", ["auth:19", "auth:20"]],
+        ["T1078", ["auth:21", "auth:22", "process:5"]],
+        ["T1021.004", ["auth:23", "process:6"]],
+        ["T1048", ["auth:24", "process:7"]]
+      ]
+    },
+    "CH-0002": {
+      "derivation": "A paraphrase of CH-0001: same seed, same chain.",
+      "is_null": false,
+      "gold_event_ids_by_rung": {
+        "36": [
+          "auth:19",
+          "auth:20",
+          "auth:21",
+          "auth:22",
+          "process:5",
+          "auth:23",
+          "process:6",
+          "auth:24",
+          "process:7"
+        ]
+      }
+    },
+    "CH-0003": {
+      "derivation": "No event is labelled with run r0, so an unobservable incident has an empty chain: a null query.",
+      "is_null": true,
+      "gold_event_ids_by_rung": { "24": [], "36": [] }
+    }
+  },
+  "hard_negative_notes": "Every hard negative is benign, absent from its query's gold, and shares an entity with the anchor: sshd for the auth:19/auth:21 anchors, user dave for auth:8, sudo for auth:12 and process:5, user alice for auth:1."
+}

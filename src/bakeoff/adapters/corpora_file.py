@@ -28,6 +28,8 @@ class CorpusManifestEntry:
     compressed_bytes: int
     sha256: str
     requires_registration: bool
+    archive_filter: str = ""
+    registration_instructions: str = ""
 
     @property
     def is_digest_pinned(self) -> bool:
@@ -71,6 +73,8 @@ def _to_entry(key: str, body: Mapping[str, object]) -> CorpusManifestEntry:
         compressed_bytes=int(str(body["compressed_bytes"])),
         sha256=str(body["sha256"]),
         requires_registration=bool(body["requires_registration"]),
+        archive_filter=str(body.get("archive_filter", "")),
+        registration_instructions=str(body.get("registration_instructions", "")),
     )
 
 

@@ -29,6 +29,22 @@ class ChecksumMismatchError(BakeoffError):
     """A downloaded corpus does not match the digest pinned in config/corpora.toml."""
 
 
+class UnparseableRecordError(BakeoffError):
+    """A raw line does not match its loader's format, so it is refused rather than skipped."""
+
+
+class DanglingLabelError(BakeoffError):
+    """A label points at a file or line the corpus does not contain."""
+
+
+class RungUnreachableError(BakeoffError):
+    """A rung cannot be filled at the native anomaly ratio from the units the corpus holds."""
+
+
+class SliceAlreadyWrittenError(BakeoffError):
+    """A corpus slice is immutable once written; rewriting it would invalidate every run on it."""
+
+
 class IndexBuildError(BakeoffError):
     """An index could not be built from the events it was given."""
 
@@ -55,3 +71,16 @@ class ConfigHashMismatchError(BakeoffError):
 
 class SelectionSplitViolationError(BakeoffError):
     """A configuration was about to be selected using the reporting split."""
+
+
+class MalformedQueryRecordError(BakeoffError):
+    """A ground-truth line does not match the authored query schema; it is refused, not skipped."""
+
+
+class SplitAlreadyDrawnError(BakeoffError):
+    """The tuning and reporting split is drawn once; drawing it again is selection on the
+    reporting split by another route."""
+
+
+class MalformedSplitFileError(BakeoffError):
+    """A split file does not match the versioned split schema."""

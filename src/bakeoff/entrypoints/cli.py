@@ -10,6 +10,8 @@ from bakeoff.application.arm_registry import registered_arm_ids
 from bakeoff.domain.errors import BakeoffError
 from bakeoff.domain.protocol import ParameterStatus
 from bakeoff.entrypoints.compose import CONFIG_DIRECTORY_VARIABLE, Composition, compose
+from bakeoff.entrypoints.corpus_commands import register_corpus_commands
+from bakeoff.entrypoints.gold_commands import register_gold_commands
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -43,6 +45,9 @@ def _build_parser() -> argparse.ArgumentParser:
     listing = arm_actions.add_parser("list", help="print every registered arm identifier")
     listing.add_argument("--json", action="store_true", help="emit machine-readable output")
     listing.set_defaults(run=_list_arms)
+
+    register_corpus_commands(subcommands)
+    register_gold_commands(subcommands)
 
     return parser
 

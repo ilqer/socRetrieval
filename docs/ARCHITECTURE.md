@@ -484,3 +484,125 @@ different sweep extents comparable:
 
 The tuning split is drawn once and never redrawn. Redrawing it after seeing results is selection on
 the reporting split by another route.
+
+
+## 17. Corpus build, as implemented in phase 1
+
+Decisions taken while building the event store. Each changes a hash or a guarantee if reversed.
+
+- **Units, not lines.** A rung is drawn from `SamplingUnit`s: one labelled attack step
+  (`run_id/step_label`) or one benign session, keyed on `chunking.session_window_key` and split
+  after `chunking.session_inactivity_split_minutes` of silence. An attack event never joins a
+  benign session, or drawing that session would leak a label.
+- **Nesting by construction.** Every rung takes a strict prefix of one seeded permutation of the
+  units, after the pinned bedrock. A fill that skipped an oversized unit and carried on would break
+  nesting for some draws, so a fill stops at the first unit that does not fit and the anomaly ratio
+  lands within one unit of its target, never above it. `check_rungs_are_nested` runs on every build.
+- **Templates are mined over the whole corpus before it is cut**, in two passes, because Drain3
+  generalises a template as similar lines arrive. A template identifier is a hash of the template
+  text, not Drain's arrival-ordered cluster number, so it is stable across rungs and stream order.
+  Drain3's numeric-token heuristic is switched off: masks run first, so nothing needs guessing.
+- **A slice's identity is corpus, rung, seed and a hash of the corpus manifest plus the template
+  miner's configuration.** Builds with and without Drain3 are different corpora and coexist.
+- **Slices are immutable and a build is all-or-nothing at the plan level:** every rung is checked
+  for prior existence before any is written. A crash after the first write can still leave a
+  smaller rung behind; there is no delete in the store port, so recovery is manual.
+- **`bakeoff corpus verify` audits against the source**, because whole-session integrity and the
+  native ratio cannot be judged from a subsample alone. It reports named rule violations
+  (`RungsAreNested`, `SubsampleDrawsWholeUnits`, `AnomalyRatioIsNative`) and exits non-zero.
+- **`bakeoff corpus fetch` never downloads.** It prints the source, the files to place, the
+  registration steps and where they go under the data root. Real loaders, and real digests for
+  `config/corpora.toml`, are written on the machine that holds the data.
+
+
+## 18. Ground truth, as implemented in phase 2
+
+Decisions taken where the protocol left the reading open. Each changes what "correct" means, so a
+change here invalidates every number computed under the old reading.
+
+**Gold** is `compute_gold(query, rung_events)` in `domain/gold.py`. It returns the gold event
+identifiers in time order (ties broken by identifier) plus their groups.
+
+- **POINT_LOOKUP** is every event of the rung the predicate matches. The evaluator
+  (`domain/predicates.py`) is the only one: gold, the shortcut baselines and the text-to-query
+  arm's validation call it. Comparisons are case-sensitive. An absent value (no template, no user)
+  is the empty string, the way the store spells it, so it equals `""` and is unequal to anything
+  else. `between` is inclusive at both ends, compares instants rather than text, and applies to
+  the timestamp only; every timestamp bound must name its zone, and `contains` does not apply to a
+  timestamp. `eq`, `ne` and `contains` take exactly one value. A predicate may name only fields
+  from `NORMALISED_FIELD_NAMES`; anything else is refused when the condition is built.
+- **PRECEDENT** is every attack event of any other run carrying one of the seed's step labels.
+  The seed run is excluded (`PrecedentExcludesSeedRun`). Events group into incidents by
+  (run, step), in order of first appearance.
+- **CHAIN** is every attack-labelled event of the seed's run that the rung holds. `seed.step_labels`
+  is the author's declaration of the steps, checked against the corpus (below) but not used to
+  filter: a step the rung lacks is absent rather than missed, so a chain shrinks with the rung.
+  Steps are the distinct labels, in order of first appearance. An incident that produced no log
+  events is written as a seed with an empty `event_ids` and is a null query.
+- The corpora's `run_id` and step labels are the only attack labels, so a benign event is never
+  precedent and never part of a chain.
+
+**Null queries.** An empty gold set is a null query and must abstain
+(`NullQueryRequiresAbstention`). The converse holds too (`AbstentionRequiresNullQuery`): a query
+that abstains must have an empty gold set at every rung it is used at, not only the smallest, and
+an empty answer set. A query that becomes answerable at a larger rung is not null, whatever it
+says. "Empty by accident" therefore means empty gold at some used rung with no abstention declared.
+
+**Bedrock** is the anchor, the seed's events and the hard negatives. It is pinned into the smallest
+rung the query is used at and reaches every larger one, and a unit is drawn whole, so pinning one
+event pins its session or attack step.
+
+- `subsample_preserving_anomaly_ratio` takes `pinned_from_rung` (unit to smallest rung). Every rung
+  also carries the previous rung's units, so nesting holds however much bedrock a larger rung pins.
+  When bedrock and the smaller rung's draw do not fit together, the build raises
+  `RungUnreachableError`; the author raises the query's minimum rung or trims its bedrock. Nothing
+  is dropped silently.
+- The set of bedrock requirements is part of a slice's identity (a digest is folded into the
+  manifest hash). Rungs pinned for another query set are a different corpus and are refused rather
+  than judged. An empty set adds nothing, so builds made without `--queries` keep their identity.
+- Only the bedrock is pinned. A POINT_LOOKUP's or a PRECEDENT's gold events are not: a query whose
+  answer is absent at its minimum rung is reported by `gold validate` and its author fixes it,
+  usually by making an answer event the anchor.
+
+**Hard negatives.** At least `ground_truth.hard_negatives_per_query_minimum` distinct events, each
+benign, absent from the gold set at every rung the query is used at, and sharing a host, user,
+process, address, file hash or template with the anchor. An empty value names nothing.
+
+**Class targets.** Counts are of independent seeds, not paraphrases (protocol 4.4). The enforced
+floors are the protocol's minima: cases per class, null cases per class, answerable-malicious cases
+per class, and the null share (`>=`). The 300 target is not enforced. The command line may lower the
+three counts (resolution order, section 7) so a fixture can pass; the protocol file is never edited
+for that.
+
+**The split** (`domain/query_split.py`). Strata are (corpus, query class). Within a stratum the
+sorted cluster identifiers are shuffled by a generator seeded from the protocol seed and the
+stratum, and the first `round_half_up(share * clusters)` are tuning. The draw therefore depends on
+neither input order nor any other stratum, and paraphrases (counted with their seed, never again)
+always sit with it. It is stored per query in a small versioned JSON file
+(`adapters/query_split_file.py`); `corpus`, `class` and `cluster_id` in it are for reviewers and are
+not read back. `gold split` refuses to overwrite an existing file. `gold validate --split` checks
+that the file covers exactly the queries written, that no cluster straddles it, and that redrawing
+from the seed reproduces it, so a query added after the draw makes the split stale rather than
+silently unassigned. Draw it after authoring is finished. The runner-side guard is
+`require_selection_on_tuning_split`, which raises `SelectionSplitViolationError`; nothing calls it
+until the runner exists.
+
+**Named rules of `gold validate`**, each reported as `Rule: detail` and exit code 1:
+`QueryIdsAreUnique`, `QueryNamesAnUnknownCorpus`, `ParaphraseNamesAnExistingSeed`,
+`ParaphraseSharesSeedClassAndCorpus`, `MinimumRungIsABuiltRung`, `BedrockPresentAtMinimumRung`,
+`AnchorMatchesEvent` (the anchor's `ts` equals the event's timestamp; the shortcut baseline ranks
+by it), `SeedMatchesCorpusLabels` (each seed event carries the seed's run and one declared step,
+and every declared step is covered unless the query abstains), `NullQueryRequiresAbstention`,
+`AbstentionRequiresNullQuery`, `HardNegativesMeetMinimum`, `HardNegativeIsNotAnswer`,
+`HardNegativeSharesAnchorEntity`, `ClassMeetsMinimumCaseCount`, `ClassMeetsMinimumNullCases`,
+`ClassMeetsNullShareTarget`, `ClassMeetsMinimumAnswerableMalicious`, `SplitCoversEveryQuery`,
+`SeedClusterNeverStraddlesSplit`, `SplitIsReproducibleFromSeed`. A query naming a corpus that is
+declared but is not the one being validated is counted and reported as not validated; one naming a
+corpus that nobody declared is a violation, so a typo cannot skip validation.
+
+**The JSONL schema** is the one in protocol 4.3, read strictly: every key required, none extra.
+Predicate fields are written `ts`, `host`, `user`, `process`, `src_ip`, `dst_ip`, or as the domain
+spells them where the two agree (`message`, `severity`, `event_id`, `source_system`, `template_id`,
+`file_hash`, `raw_line`). `eq`, `ne` and `contains` take one text value,
+`in` and `between` a list. `corpus` is a key of `config/corpora.toml`. `hard_negative_ids` may be
+empty on the wire and is then a violation, not a parse error, so it is reported with the rest.

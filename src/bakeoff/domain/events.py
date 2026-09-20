@@ -62,6 +62,8 @@ def _queryable_field_names() -> tuple[str, ...]:
     return own + entity
 
 
+TIMESTAMP_FIELD_NAME: Final = "timestamp_utc"
+
 NORMALISED_FIELD_NAMES: Final[tuple[str, ...]] = _queryable_field_names()
 """The one field list. The normalizer, the predicate evaluator, the text renderer, the event store
 schema and the single-field shortcut classifier all read it from here rather than restating it."""

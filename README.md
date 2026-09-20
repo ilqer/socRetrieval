@@ -36,6 +36,32 @@ uv run ruff check && uv run mypy && uv run lint-imports && uv run pytest
 The dependency rule (inner layers know nothing about outer ones) is enforced by `lint-imports`
 rather than by convention.
 
+## Building corpus rungs
+
+```bash
+uv run bakeoff corpus build  --corpus fixture --data-root tests/fixtures --store-root <dir> --rungs 12,24,36
+uv run bakeoff corpus verify --corpus fixture --data-root tests/fixtures --store-root <dir> --rungs 12,24,36
+uv run bakeoff corpus fetch  --corpus lanl_cyber1 --data-root <dir>
+```
+
+Each command refuses to run without an existing data root. `--template-mining none` builds the
+without-Drain3 arm of the ablation into the same store under a different slice identity.
+
+## Ground truth
+
+```bash
+Q=tests/fixtures/queries/fixture_queries.jsonl
+uv run bakeoff corpus build  --corpus fixture --data-root tests/fixtures --store-root <dir> --rungs 12,24,36 --queries $Q
+uv run bakeoff gold validate --corpus fixture --data-root tests/fixtures --store-root <dir> --rungs 12,24,36 --queries $Q \
+    --minimum-cases-per-class 1 --minimum-null-cases-per-class 1 --minimum-answerable-malicious-cases-per-class 0
+uv run bakeoff gold split    --queries $Q --output <split.json>      # drawn once, never redrawn
+```
+
+`corpus build --queries` pins every query's bedrock into the smallest rung it is used at.
+`gold validate` exits 1 and names each violated rule; without the three `--minimum-*` flags it
+demands the protocol's counts, which a ten-query fixture cannot meet. Pass `--split` to check a
+split file against the queries too. See ARCHITECTURE.md section 18 for the schema and the rules.
+
 ## Data
 
 Corpora are **not** stored in this repository and are not downloaded by the test suite. The whole

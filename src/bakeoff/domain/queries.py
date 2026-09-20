@@ -5,6 +5,8 @@ from datetime import datetime
 from enum import Enum
 
 from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.events import NORMALISED_FIELD_NAMES, TIMESTAMP_FIELD_NAME
+from bakeoff.domain.instants import parse_zoned_instant
 from bakeoff.domain.verdicts import VerdictClassification
 
 
@@ -27,6 +29,13 @@ class ComparisonOperator(Enum):
     IS_ONE_OF = "in"
 
 
+_SINGLE_VALUE_OPERATORS = (
+    ComparisonOperator.EQUALS,
+    ComparisonOperator.NOT_EQUALS,
+    ComparisonOperator.CONTAINS,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class PredicateCondition:
     field_name: str
@@ -34,10 +43,35 @@ class PredicateCondition:
     values: tuple[str, ...]
 
     def __post_init__(self) -> None:
+        if self.field_name not in NORMALISED_FIELD_NAMES:
+            raise InvalidConfigurationError(
+                f"{self.field_name} is not a normalised field; the fields are "
+                f"{list(NORMALISED_FIELD_NAMES)}"
+            )
         if self.operator is ComparisonOperator.BETWEEN and len(self.values) != 2:
             raise InvalidConfigurationError("a between condition needs exactly two bounds")
         if not self.values:
             raise InvalidConfigurationError(f"condition on {self.field_name} has no value")
+        if self.operator in _SINGLE_VALUE_OPERATORS and len(self.values) != 1:
+            raise InvalidConfigurationError(
+                f"a {self.operator.value} condition takes exactly one value, got {len(self.values)}"
+            )
+        if self.is_on_timestamp:
+            self._require_timestamp_condition()
+        elif self.operator is ComparisonOperator.BETWEEN:
+            raise InvalidConfigurationError(
+                f"between applies to {TIMESTAMP_FIELD_NAME} only, not {self.field_name}"
+            )
+
+    @property
+    def is_on_timestamp(self) -> bool:
+        return self.field_name == TIMESTAMP_FIELD_NAME
+
+    def _require_timestamp_condition(self) -> None:
+        if self.operator is ComparisonOperator.CONTAINS:
+            raise InvalidConfigurationError("contains does not apply to a timestamp")
+        for bound in self.values:
+            parse_zoned_instant(bound)
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,10 +3,32 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import platform
 from pathlib import Path
 
+from bakeoff.domain.errors import CorpusNotAvailableError
+
+DATA_ROOT_VARIABLE = "BAKEOFF_DATA_ROOT"
 _DIGEST_CHUNK_BYTES = 1 << 20
+
+
+def resolve_data_root(from_command_line: Path | None) -> Path:
+    """The data root is always explicit: there is no default path to quietly write to.
+
+    Corpora live on one machine only, so a command that fell back to a guess could write a corpus
+    onto the development laptop.
+    """
+    chosen = from_command_line or (
+        Path(os.environ[DATA_ROOT_VARIABLE]) if os.environ.get(DATA_ROOT_VARIABLE) else None
+    )
+    if chosen is None:
+        raise CorpusNotAvailableError(
+            f"no data root: pass --data-root or set {DATA_ROOT_VARIABLE} to an existing directory"
+        )
+    if not chosen.is_dir():
+        raise CorpusNotAvailableError(f"the data root {chosen} does not exist")
+    return chosen
 
 
 def file_digest(path: Path) -> str:
