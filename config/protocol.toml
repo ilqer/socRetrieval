@@ -1,7 +1,7 @@
 # Frozen evaluation protocol.
 #
 # This file is the single machine-readable copy of every constant the benchmark holds in common.
-# Nothing in bakeoff/ redeclares a value that lives here. A bare numeric literal appearing in
+# Nothing under src/ redeclares a value that lives here. A bare numeric literal appearing in
 # domain/ or adapters/ where one of these belongs is a defect, not a style opinion.
 #
 # Every entry has the same shape:

@@ -14,3 +14,6 @@ indexes/
 models/
 *.parquet
 *.duckdb
+
+# IDE settings
+.idea/
