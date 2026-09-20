@@ -141,6 +141,14 @@ class EvaluationQuery:
             raise InvalidConfigurationError(
                 f"{self.query_id}: {self.query_class.value} needs a seed"
             )
+        # Gold reads only the evidence its class is defined by, so a leftover of the other kind
+        # would be ignored by it yet still pinned as bedrock: refuse it rather than let it mislead.
+        if self.query_class is QueryClass.POINT_LOOKUP and self.seed is not None:
+            raise InvalidConfigurationError(f"{self.query_id}: a point lookup takes no seed")
+        if self.query_class is not QueryClass.POINT_LOOKUP and self.predicate is not None:
+            raise InvalidConfigurationError(
+                f"{self.query_id}: {self.query_class.value} takes no predicate"
+            )
         if not self.text.strip():
             raise InvalidConfigurationError(f"{self.query_id}: query text is empty")
 

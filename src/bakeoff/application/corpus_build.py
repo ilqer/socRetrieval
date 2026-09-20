@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bakeoff.application.ports import CorpusLoader, EventStore, TemplateMiner
+from bakeoff.application.rule_violation import RuleViolation
 from bakeoff.application.template_annotation import annotate_with_templates
 from bakeoff.domain.bedrock import BedrockRequirement, pin_bedrock_units
 from bakeoff.domain.errors import (
@@ -58,12 +59,6 @@ class CorpusBuildOptions:
             ),
             manifest_hash=manifest_hash,
         )
-
-
-@dataclass(frozen=True, slots=True)
-class RuleViolation:
-    rule: str
-    detail: str
 
 
 @dataclass(frozen=True, slots=True)

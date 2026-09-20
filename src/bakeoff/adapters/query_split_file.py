@@ -45,13 +45,19 @@ def write_query_split(
             for query in ordered
         ],
     }
-    try:
-        with path.open("x") as handle:
-            handle.write(json.dumps(document, indent=2) + "\n")
-    except FileExistsError as present:
+    # Serialised before any file exists, and published by rename, so a failure part-way through
+    # leaves no split behind: a truncated file would block the redraw and could not be read.
+    text = json.dumps(document, indent=2) + "\n"
+    if path.exists():
         raise SplitAlreadyDrawnError(
             f"{path} already holds a split; it is drawn once and never redrawn"
-        ) from present
+        )
+    partial = path.with_name(f".{path.name}.partial")
+    try:
+        partial.write_text(text)
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def read_query_split(path: Path) -> QuerySplit:

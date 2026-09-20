@@ -100,3 +100,22 @@ def test_roles_survive_the_round_trip_per_query(tmp_path: Path) -> None:
         q.query_id: SPLIT.role_of(q) for q in QUERIES
     }
     assert SplitRole.TUNING in restored.roles.values()
+
+
+def test_a_write_that_fails_midway_leaves_no_file_and_the_split_can_still_be_drawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A truncated file would block the redraw and could not be read: all of it or none of it."""
+    path = tmp_path / "split.json"
+
+    def failing_dumps(*_arguments: object, **_keywords: object) -> str:
+        raise RuntimeError("the disk filled up")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("bakeoff.adapters.query_split_file.json.dumps", failing_dumps)
+        with pytest.raises(RuntimeError):
+            write_query_split(path, SPLIT, QUERIES, protocol_version="1.0.0")
+
+    assert list(tmp_path.iterdir()) == []
+    write_query_split(path, SPLIT, QUERIES, protocol_version="1.0.0")
+    assert read_query_split(path).roles == SPLIT.roles

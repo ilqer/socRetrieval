@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from bakeoff.application.corpus_build import RuleViolation
+from bakeoff.application.rule_violation import RuleViolation
 from bakeoff.domain.bedrock import bedrock_event_ids, shares_an_entity
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.events import NormalizedEvent
