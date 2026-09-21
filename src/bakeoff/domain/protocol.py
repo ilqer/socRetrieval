@@ -136,14 +136,14 @@ class ProtocolConstants:
 
     def template_miner_fingerprint(self) -> str:
         """Identifies the miner configuration and its mask set as one value for the config hash."""
-        mined = {
+        mining_values = {
             path: repr(entry.value)
             for path, entry in sorted(self.entries.items())
             if path.startswith("template_mining.")
         }
         masks = [[mask.name, mask.pattern, mask.placeholder] for mask in self.template_masks]
         payload = json.dumps(
-            {"parameters": mined, "masks": masks}, sort_keys=True, separators=(",", ":")
+            {"parameters": mining_values, "masks": masks}, sort_keys=True, separators=(",", ":")
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 

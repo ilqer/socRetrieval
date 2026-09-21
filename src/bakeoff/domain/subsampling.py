@@ -85,21 +85,21 @@ def subsample_preserving_anomaly_ratio(
 
     attack_units = [unit for unit in ordered_units if unit.is_attack]
     benign_units = [unit for unit in ordered_units if not unit.is_attack]
-    generator = random.Random(seed)
-    generator.shuffle(attack_units)
-    generator.shuffle(benign_units)
+    shuffler = random.Random(seed)
+    shuffler.shuffle(attack_units)
+    shuffler.shuffle(benign_units)
 
     attack_total = sum(len(unit.event_ids) for unit in attack_units)
     benign_total = sum(len(unit.event_ids) for unit in benign_units)
     corpus_total = attack_total + benign_total
 
     selections: list[RungSelection] = []
-    carried: set[str] = set()
+    units_of_the_smaller_rung: set[str] = set()
     for rung_size in rung_sizes:
         pinned = (
             set(pinned_unit_ids)
             | {unit_id for unit_id, smallest in pinned_from.items() if smallest <= rung_size}
-            | carried
+            | units_of_the_smaller_rung
         )
         attack_budget = _round_half_up(attack_total * rung_size, corpus_total)
         benign_budget = rung_size - attack_budget
@@ -108,27 +108,29 @@ def subsample_preserving_anomaly_ratio(
                 f"a rung of {rung_size} needs {attack_budget} attack and {benign_budget} benign "
                 f"events; the corpus holds {attack_total} and {benign_total}"
             )
-        chosen = _fill_within_budget(
+        drawn_units = _fill_within_budget(
             attack_units, attack_budget, pinned, by_id
         ) + _fill_within_budget(benign_units, benign_budget, pinned, by_id)
-        carried = {unit.unit_id for unit in chosen}
+        units_of_the_smaller_rung = {unit.unit_id for unit in drawn_units}
         selections.append(
             RungSelection(
                 rung_size=rung_size,
-                unit_ids=tuple(unit.unit_id for unit in chosen),
-                event_ids=tuple(event_id for unit in chosen for event_id in unit.event_ids),
-                attack_event_count=sum(len(unit.event_ids) for unit in chosen if unit.is_attack),
+                unit_ids=tuple(unit.unit_id for unit in drawn_units),
+                event_ids=tuple(event_id for unit in drawn_units for event_id in unit.event_ids),
+                attack_event_count=sum(
+                    len(unit.event_ids) for unit in drawn_units if unit.is_attack
+                ),
             )
         )
-    result = tuple(selections)
-    check_rungs_are_nested(result)
-    return result
+    drawn_rungs = tuple(selections)
+    check_rungs_are_nested(drawn_rungs)
+    return drawn_rungs
 
 
 def check_rungs_are_nested(selections: Sequence[RungSelection]) -> None:
     """RungsAreNested: each rung is a subset of the next larger one."""
-    ascending = sorted(selections, key=lambda selection: selection.rung_size)
-    for smaller, larger in zip(ascending, ascending[1:], strict=False):
+    rungs_by_size = sorted(selections, key=lambda selection: selection.rung_size)
+    for smaller, larger in zip(rungs_by_size, rungs_by_size[1:], strict=False):
         missing = set(smaller.event_ids) - set(larger.event_ids)
         if missing:
             raise RungNestingViolationError(

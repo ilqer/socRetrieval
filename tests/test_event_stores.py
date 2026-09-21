@@ -22,6 +22,7 @@ from bakeoff.domain.events import (
     NORMALISED_FIELD_NAMES,
     CorpusSlice,
     EventLabels,
+    EventTemplate,
     NormalizedEvent,
 )
 
@@ -44,7 +45,13 @@ def store(store_factory: StoreFactory) -> EventStore:
 def events(fixture_root: Path) -> tuple[NormalizedEvent, ...]:
     loaded = tuple(FixtureCorpusLoader().load(fixture_root / "corpus"))
     return tuple(
-        replace(event, template_id="t-login" if "Accepted" in event.message else None)
+        replace(
+            event,
+            template_id="t-login" if "Accepted" in event.message else None,
+            template=EventTemplate(text="Accepted password for <*>", parameters=("alice", "sshd"))
+            if "Accepted" in event.message
+            else None,
+        )
         for event in loaded
     )
 
@@ -80,6 +87,20 @@ def test_labels_and_template_identifiers_survive_the_round_trip(
     assert read_back["auth:1"].labels is None
     assert read_back["auth:1"].template_id == "t-login"
     assert read_back["auth:2"].template_id is None
+
+
+def test_the_template_text_and_its_parameters_survive_the_round_trip(
+    store: EventStore, events: tuple[NormalizedEvent, ...]
+) -> None:
+    """Both template render profiles read these columns; phase 1 stored the identifier alone."""
+    store.write(slice_of(events), events)
+
+    read_back = {event.event_id: event for event in store.read(slice_of(events))}
+
+    assert read_back["auth:1"].template == EventTemplate(
+        text="Accepted password for <*>", parameters=("alice", "sshd")
+    )
+    assert read_back["auth:2"].template is None
 
 
 def test_the_event_count_is_reported_without_reading_every_event(
@@ -147,10 +168,14 @@ def test_slices_differing_in_rung_or_seed_are_stored_separately(
     assert store.event_count(slice_of(events, rung_size=36, seed=8)) == 36
 
 
-def test_the_parquet_columns_are_the_one_field_list_plus_the_label_columns(
+def test_the_parquet_columns_are_the_one_field_list_plus_the_structural_columns(
     tmp_path: Path, events: tuple[NormalizedEvent, ...]
 ) -> None:
-    """Storage schema derives from NORMALISED_FIELD_NAMES so the field list has one home."""
+    """Storage schema derives from NORMALISED_FIELD_NAMES so the field list has one home.
+
+    The structural columns are the ones a predicate may not name: the labels and the template a
+    render profile reads. Widening that set silently would widen the authored query schema.
+    """
     store = DuckDbParquetEventStore(tmp_path)
     store.write(slice_of(events), events)
 
@@ -160,7 +185,12 @@ def test_the_parquet_columns_are_the_one_field_list_plus_the_label_columns(
 
     assert columns == EVENT_COLUMNS
     assert set(NORMALISED_FIELD_NAMES) <= set(columns)
-    assert set(columns) - set(NORMALISED_FIELD_NAMES) == {"label_run_id", "label_step_label"}
+    assert set(columns) - set(NORMALISED_FIELD_NAMES) == {
+        "label_run_id",
+        "label_step_label",
+        "template_text",
+        "template_parameters",
+    }
 
 
 def test_a_committed_write_leaves_only_the_final_file(

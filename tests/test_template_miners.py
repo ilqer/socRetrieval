@@ -122,13 +122,12 @@ def test_annotation_adds_a_template_field_and_never_touches_the_raw_text(
         events, Drain3TemplateMiner(drain_options, protocol.template_masks)
     )
 
-    assert len(annotated.events) == len(events)
-    for before, after in zip(events, annotated.events, strict=True):
+    assert len(annotated) == len(events)
+    for before, after in zip(events, annotated, strict=True):
         assert after.raw_line == before.raw_line
         assert after.message == before.message
         assert after.template_id is not None
-    assert len({event.template_id for event in annotated.events}) < len(events)
-    assert set(annotated.templates) == {event.template_id for event in annotated.events}
+    assert len({event.template_id for event in annotated}) < len(events)
 
 
 def test_annotation_gives_every_login_of_one_shape_the_same_final_template(
@@ -143,7 +142,7 @@ def test_annotation_gives_every_login_of_one_shape_the_same_final_template(
 
     password_logins = {
         event.template_id
-        for event in annotated.events
+        for event in annotated
         if event.source_system == "auth" and event.message.startswith("Accepted password")
     }
     assert len(password_logins) == 1
@@ -156,8 +155,31 @@ def test_annotation_with_the_no_op_miner_keeps_every_event_distinguishable_by_te
 
     annotated = annotate_with_templates(events, NoOpTemplateMiner())
 
-    assert {event.template_id for event in annotated.events} == {NO_TEMPLATE_ID}
+    assert {event.template_id for event in annotated} == {NO_TEMPLATE_ID}
     assert all(
         event.raw_line == original.raw_line
-        for event, original in zip(annotated.events, events, strict=True)
+        for event, original in zip(annotated, events, strict=True)
     )
+    # Every message is its own template under the no-op miner, so identifier-to-text is not a
+    # function: the text has to live on the event or this ablation arm renders as one template.
+    assert len({event.template.text for event in annotated if event.template}) == len(
+        {event.message for event in events}
+    )
+
+
+def test_annotation_keeps_the_template_text_and_the_parameters_it_masked(
+    fixture_root: Path, protocol: ProtocolConstants, drain_options: Drain3Options
+) -> None:
+    """The template_plus_params and template_only render profiles are made of exactly this."""
+    events = tuple(FixtureCorpusLoader().load(fixture_root / "corpus"))
+
+    annotated = annotate_with_templates(
+        events, Drain3TemplateMiner(drain_options, protocol.template_masks)
+    )
+
+    logins = [event for event in annotated if event.message.startswith("Accepted password")]
+    assert logins
+    for login in logins:
+        assert login.template is not None
+        assert "<*>" in login.template.text or "<" in login.template.text
+        assert login.template.parameters

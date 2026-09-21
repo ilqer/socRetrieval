@@ -325,6 +325,15 @@ actually make it read like English:
 7. **No `Manager`, `Helper`, `Util`, `Handler`, `Processor`, `Data`, `Info`** in a class or folder
    name. They mean "miscellaneous". Name the actual job.
 
+8. **Plain words over clever ones.** Prefer the word a colleague would say out loud. A past
+   participle standing in for a noun (`templated`, `materialised`, `realised`, `planned`) names a
+   state, not a thing, and the reader has to reconstruct what thing is in that state: say
+   `events_with_templates`, `all_events`, `actual_attack_events`, `rungs_to_write`. This rule is
+   about vocabulary, not length; `event_ids_by_document` beats `mapping`.
+9. **A word this project has already claimed means only that.** `run` is an attack run, `generator`
+   is the LLM port, `slice` is a stored rung. Reusing one for a local variable that means something
+   else (a session run, a shuffler) reads as the domain term and is worse than a long name.
+
 **Abbreviation allow-list.** Only these appear abbreviated; everything else is spelled out. Without
 a written list, abbreviations expand into something wrong.
 
@@ -606,3 +615,88 @@ spells them where the two agree (`message`, `severity`, `event_id`, `source_syst
 `file_hash`, `raw_line`). `eq`, `ne` and `contains` take one text value,
 `in` and `between` a list. `corpus` is a key of `config/corpora.toml`. `hard_negative_ids` may be
 empty on the wire and is then a violation, not a parse error, so it is reported with the rest.
+
+
+## 19. Tier-1 retrieval, as implemented in phase 3
+
+Decisions taken where phase 3 found the earlier phases under-specified. Each one is load-bearing
+for more than one arm, which is why it is written here rather than inside the arm that forced it.
+
+**An event carries its template, not only the template's identifier.** Two of the four render
+profiles (`template_plus_params`, `template_only`) are made of the template text and the parameters
+Drain3 pulled out of the line, and neither survived phase 1: the store kept `template_id` alone and
+`annotate_with_templates` threw the rest away. They are now a structural field on
+`NormalizedEvent` (`template: EventTemplate | None`, holding the text and the parameters) and two
+columns on `EventRow`. A template identifier and its text are written and read together, enforced
+at construction, because an identifier whose text is absent is indistinguishable from an event that
+was never mined and would silently render as the empty string.
+
+- `template` is structural, like `entities` and `labels`, so `NORMALISED_FIELD_NAMES` is unchanged
+  and the authored predicate surface does not widen. The wire schema of section 18 is untouched.
+- The text is stored per event rather than in a per-slice table of identifiers. The no-op miner
+  gives every message the identifier `none` and its own text, so identifier-to-text is not a
+  function and a side table would collapse the ablation's control arm into one template. Parquet
+  dictionary-encodes the repetition, so ~10² distinct templates across 100k rows cost nothing.
+- **Slices written before this are missing the columns and must be rebuilt.** A slice is immutable
+  and there is no migration path by design.
+
+**Rendering is one shared function with a named profile, and no arm renders its own text.** Two
+protocol knobs decide what an indexed document says, and they are orthogonal, so `RenderProfile`
+carries both rather than flattening them into one enumeration:
+
+- `serialisation.event_rendering` — whether the normalised fields precede the raw line.
+- `template_mining.index_use` — what template material is added: `raw`, `raw_plus_template`,
+  `template_plus_params`, `template_only`. This is the P5 ablation ladder and is the reason the
+  template had to be persisted.
+
+Field order inside the rendered block is `NORMALISED_FIELD_NAMES`, so the one frozen tuple of
+section 4 decides it and a renamed field cannot make the renderer and the store disagree.
+
+**A retrieved document is not an event.** `chunking.index_unit` sweeps one event, an entity-session
+window, and a fixed 25-line window, so a document covers one or many events while gold is always
+event identifiers. The index ports therefore speak in `document_id`, and the arm expands a ranked
+list of documents into a ranked list of events: each constituent event inherits its document's
+score, an event reached by two documents keeps its best rank, and the expansion is cut to depth
+afterwards, never before. Under the frozen `normalised_event` unit a document is one event and the
+expansion is the identity, which is why this is cheap to hold from the first arm rather than
+retrofitted at the third.
+
+**Chunking is blind to labels; sampling is not.** Both cut session windows, and they share the
+window rule (`group_into_session_windows`, the session key and the inactivity split) so that a
+chunk cannot straddle a boundary the corpus build treats as indivisible. They may not share the
+*unit* rule: `build_sampling_units` puts each labelled attack step in a unit of its own, which is
+correct when drawing a rung and is contamination when building an index, because an attack step
+would become exactly one chunk for no reason a retriever could have known. The chunker therefore
+groups every event by session window alone and never reads `labels`.
+
+**Arms receive their collaborators; they do not reach for them.** An `ArmFactory` took
+`(protocol, options)`, which is enough to configure an arm and not enough to build one: every arm
+needs the event store to read its slice, a clock to time itself, and most need an index. The
+composition root now builds a frozen `ArmDependencies` and hands it to the factory, so
+`build_arm(arm_id, dependencies, options)` is the whole registration contract and the Open/Closed
+gate of section 6.4 still costs one file and one line. Index and model collaborators arrive as
+factory callables rather than instances, because one arm builds one index per corpus slice and a
+shared instance would carry the previous rung's documents into the next.
+
+**The mode-R scorer is built in phase 3, not phase 4.** The phase 3 gate asks for every mode-R
+metric per arm x rung x class, so the scorer and a minimal results table come forward with it;
+significance testing and the sweep runner stay in phase 4. Decisions the metrics needed:
+
+- **`ScoringRequest` carries gold sets, not gold identifiers.** `incident_recall_at_10` and
+  `step_recall_at_k` count *groups* — one precedent incident, one chain step — and a flat set of
+  identifiers cannot express them. Null queries are derived from the gold set being empty rather
+  than listed separately, so the two cannot disagree.
+- **A query with an empty gold set is left out of every recall-shaped metric.** It has nothing to
+  recall, and scoring it zero would mark an arm down for the query having no answer. What null
+  queries do measure is `null_score_margin`: how far their top score sits below the top score on
+  answerable ones, which is what `generator.abstention_threshold` is calibrated on. Scores are
+  comparable only inside one arm and cell, which is the only place that number is read.
+- **Latency percentiles are nearest-rank**, so every latency reported is one that was measured.
+- **Reciprocal rank is zero when nothing was found**, so a query with no hit lowers the mean
+  instead of quietly leaving the denominator.
+- **One table per corpus x class x rung**, named for the cell, with the depth mappings flattened to
+  one column each: a results table with a nested column is a table nothing can group by.
+- **The sink commits by rename.** Nothing reaches the disk until `commit`, which writes the
+  manifest and every table into a staging directory and renames it. A sweep that died after three
+  of nine cells would otherwise leave a run directory that reads cleanly and is missing two thirds
+  of the comparison. A committed run is never overwritten.

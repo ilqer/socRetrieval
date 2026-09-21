@@ -24,43 +24,77 @@ def build_sampling_units(
 ) -> tuple[SamplingUnit, ...]:
     """Groups events into the indivisible units a rung is drawn from.
 
-    A labelled event joins the unit of its attack step; every other event joins a benign session,
-    which is a run of events sharing a session key with no gap longer than the inactivity split.
-    An attack event never lands in a benign session, or drawing that session would leak a label.
+    A labelled event joins the unit of its attack step; every other event joins a benign session
+    window. An attack event never lands in a benign session, or drawing that session would leak a
+    label. That label-awareness is why the chunker cannot reuse this function and shares only
+    `group_into_session_windows` with it.
+    """
+    key_fields = _resolve_key_fields(session_key_names)
+    events_in_time_order = sorted(events, key=lambda event: (event.timestamp_utc, event.event_id))
+
+    attack_steps: dict[str, list[str]] = defaultdict(list)
+    benign_events: list[NormalizedEvent] = []
+    for event in events_in_time_order:
+        if event.labels is not None:
+            attack_steps[f"{event.labels.run_id}/{event.labels.step_label}"].append(event.event_id)
+        else:
+            benign_events.append(event)
+
+    attack_units = [
+        SamplingUnit(unit_id, UnitKind.LABELLED_ATTACK_STEP, tuple(event_ids))
+        for unit_id, event_ids in attack_steps.items()
+    ]
+    benign_units = [
+        SamplingUnit(
+            unit_id=f"session:{'|'.join(_session_key_of(window[0], key_fields))}"
+            f"#{window[0].event_id}",
+            kind=UnitKind.BENIGN_SESSION,
+            event_ids=tuple(event.event_id for event in window),
+        )
+        for window in group_into_session_windows(
+            benign_events, session_key_names, inactivity_split_minutes
+        )
+    ]
+    return tuple(sorted(attack_units + benign_units, key=lambda unit: unit.unit_id))
+
+
+def group_into_session_windows(
+    events: Iterable[NormalizedEvent],
+    session_key_names: Sequence[str],
+    inactivity_split_minutes: int,
+) -> tuple[tuple[NormalizedEvent, ...], ...]:
+    """Runs of events sharing a session key with no gap longer than the inactivity split.
+
+    Shared by the subsampler and the chunker so that "what is a session" has one definition. It
+    reads no label: the subsampler filters attack events out before calling it, and the chunker
+    deliberately does not, because chunking on labels would hand a retriever the answer.
     """
     if inactivity_split_minutes <= 0:
         raise InvalidConfigurationError("the inactivity split must be a positive number of minutes")
     key_fields = _resolve_key_fields(session_key_names)
-    ordered = sorted(events, key=lambda event: (event.timestamp_utc, event.event_id))
+    longest_quiet_gap = timedelta(minutes=inactivity_split_minutes)
 
-    steps: dict[str, list[str]] = defaultdict(list)
-    sessions: dict[tuple[str, ...], list[list[NormalizedEvent]]] = defaultdict(list)
-    largest_gap = timedelta(minutes=inactivity_split_minutes)
-    for event in ordered:
-        if event.labels is not None:
-            steps[f"{event.labels.run_id}/{event.labels.step_label}"].append(event.event_id)
-            continue
-        key = tuple(getattr(event.entities, field) for field in key_fields)
-        runs = sessions[key]
-        if runs and event.timestamp_utc - runs[-1][-1].timestamp_utc <= largest_gap:
-            runs[-1].append(event)
+    windows_by_session_key: dict[tuple[str, ...], list[list[NormalizedEvent]]] = defaultdict(list)
+    for event in sorted(events, key=lambda event: (event.timestamp_utc, event.event_id)):
+        windows = windows_by_session_key[_session_key_of(event, key_fields)]
+        if windows and event.timestamp_utc - windows[-1][-1].timestamp_utc <= longest_quiet_gap:
+            windows[-1].append(event)
         else:
-            runs.append([event])
+            windows.append([event])
 
-    attack_units = [
-        SamplingUnit(unit_id, UnitKind.LABELLED_ATTACK_STEP, tuple(event_ids))
-        for unit_id, event_ids in steps.items()
-    ]
-    benign_units = [
-        SamplingUnit(
-            unit_id=f"session:{'|'.join(key)}#{run[0].event_id}",
-            kind=UnitKind.BENIGN_SESSION,
-            event_ids=tuple(event.event_id for event in run),
+    # Ordered by where each window opens, so a chunk identifier does not depend on the order the
+    # session keys happened to be inserted.
+    return tuple(
+        tuple(window)
+        for window in sorted(
+            (window for windows in windows_by_session_key.values() for window in windows),
+            key=lambda window: (window[0].timestamp_utc, window[0].event_id),
         )
-        for key, runs in sessions.items()
-        for run in runs
-    ]
-    return tuple(sorted(attack_units + benign_units, key=lambda unit: unit.unit_id))
+    )
+
+
+def _session_key_of(event: NormalizedEvent, key_fields: Sequence[str]) -> tuple[str, ...]:
+    return tuple(getattr(event.entities, field) for field in key_fields)
 
 
 def _resolve_key_fields(session_key_names: Sequence[str]) -> tuple[str, ...]:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from bakeoff.domain.errors import InvalidConfigurationError
@@ -7,8 +8,18 @@ from bakeoff.domain.errors import InvalidConfigurationError
 
 @dataclass(frozen=True, slots=True)
 class IndexedDocument:
-    event_id: str
-    rendered_text: str
+    """What an index holds. A document covers one event or many, depending on the chunk unit."""
+
+    document_id: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScoredDocument:
+    """What an index returns: documents, not events. The arm expands these into events."""
+
+    document_id: str
+    score: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,3 +75,24 @@ class RetrievalResult:
             retrieval_latency_ms=self.retrieval_latency_ms,
             config_hash=self.config_hash,
         )
+
+
+def event_ranking_from_documents(
+    scored_documents: Sequence[ScoredDocument],
+    event_ids_by_document: Mapping[str, tuple[str, ...]],
+) -> tuple[ScoredEventId, ...]:
+    """Expands a ranked list of documents into a ranked list of events.
+
+    Gold is event identifiers, so a chunk that covers many events has to name them all. Each event
+    inherits its document's score, and an event two documents reach keeps its better rank: dropping
+    the later copy after the cut to depth would let a duplicate push a real answer off the list.
+    """
+    ranked: list[ScoredEventId] = []
+    already_ranked: set[str] = set()
+    for document in scored_documents:
+        for event_id in event_ids_by_document.get(document.document_id, ()):
+            if event_id in already_ranked:
+                continue
+            already_ranked.add(event_id)
+            ranked.append(ScoredEventId(event_id=event_id, score=document.score))
+    return tuple(ranked)

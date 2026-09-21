@@ -7,12 +7,30 @@ which is how a new variant comes to need edits in places nobody remembers.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
-from bakeoff.application.ports import Retriever
+from bakeoff.application.ports import Clock, EventStore, LexicalIndex, Retriever
 from bakeoff.domain.errors import InvalidConfigurationError, UnknownArmError
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 
-type ArmFactory = Callable[[ProtocolConstants, Mapping[str, ProtocolValue]], Retriever]
+
+@dataclass(frozen=True, slots=True)
+class ArmDependencies:
+    """What the composition root hands an arm, as against what a run configuration chooses.
+
+    Options configure an arm; they cannot construct one. Every arm reads a slice from the store
+    and times itself, and most build an index. Indexes arrive as factories rather than instances
+    because an arm builds one per corpus slice, and a shared instance would carry the previous
+    rung's documents into the next one.
+    """
+
+    protocol: ProtocolConstants
+    event_store: EventStore
+    clock: Clock
+    new_lexical_index: Callable[[], LexicalIndex]
+
+
+type ArmFactory = Callable[[ArmDependencies, Mapping[str, ProtocolValue]], Retriever]
 
 _ARM_FACTORIES: dict[str, ArmFactory] = {}
 
@@ -32,7 +50,7 @@ def register_arm(arm_id: str) -> Callable[[ArmFactory], ArmFactory]:
 
 
 def build_arm(
-    arm_id: str, protocol: ProtocolConstants, options: Mapping[str, ProtocolValue]
+    arm_id: str, dependencies: ArmDependencies, options: Mapping[str, ProtocolValue]
 ) -> Retriever:
     """Construct a registered arm, or fail naming what is actually available."""
     try:
@@ -40,7 +58,7 @@ def build_arm(
     except KeyError as absent:
         available = ", ".join(registered_arm_ids()) or "nothing yet"
         raise UnknownArmError(f"no arm registered as {arm_id}; available: {available}") from absent
-    return factory(protocol, options)
+    return factory(dependencies, options)
 
 
 def registered_arm_ids() -> tuple[str, ...]:

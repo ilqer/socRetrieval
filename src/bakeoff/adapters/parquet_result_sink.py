@@ -1,0 +1,96 @@
+"""The results table on disk: one Parquet file per cell, beside the manifest that explains it.
+
+Nothing reaches the filesystem until `commit`. A sweep that crashed halfway through and left three
+of nine cells behind would produce a table that reads cleanly and is missing two thirds of the
+comparison, which is worse than no table at all (ARCHITECTURE.md section 10).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict
+from pathlib import Path
+
+import duckdb
+import pyarrow as pa
+
+from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWrittenError
+from bakeoff.domain.metrics import RetrievalMetrics, VerdictMetrics
+from bakeoff.domain.result_rows import ResultCell, results_table_name, retrieval_result_row
+from bakeoff.domain.run_configuration import RunConfiguration
+from bakeoff.domain.run_manifest import RunManifest
+
+MANIFEST_NAME = "manifest.json"
+RETRIEVAL_DIRECTORY = "retrieval"
+
+
+class ParquetResultSink:
+    def __init__(self, runs_root: Path, manifest: RunManifest) -> None:
+        if not runs_root.is_dir():
+            raise InvalidConfigurationError(f"the runs root {runs_root} does not exist")
+        self._destination = runs_root / manifest.run_id
+        self._manifest = manifest
+        self._rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
+
+    def record_retrieval(
+        self, run_configuration: RunConfiguration, metrics: RetrievalMetrics
+    ) -> None:
+        table = results_table_name(run_configuration)
+        row = dict(retrieval_result_row(run_configuration, metrics))
+        self._rows_by_table.setdefault(table, []).append(row)
+
+    def record_verdict(self, run_configuration: RunConfiguration, metrics: VerdictMetrics) -> None:
+        raise NotImplementedError(
+            "mode E has no results table until the generators exist in phase 6"
+        )
+
+    def commit(self) -> None:
+        """Writes the manifest and every table into a temporary directory, then renames it.
+
+        The rename is the commit: a reader either finds a complete run directory or finds nothing.
+        """
+        if self._destination.exists():
+            raise SliceAlreadyWrittenError(
+                f"{self._destination} already holds a run; a results table is never overwritten"
+            )
+        staged = self._destination.with_name(f".{self._destination.name}.partial")
+        try:
+            _clear(staged)
+            staged.mkdir(parents=True)
+            _write_manifest(staged / MANIFEST_NAME, self._manifest)
+            tables = staged / RETRIEVAL_DIRECTORY
+            tables.mkdir()
+            for table, rows in sorted(self._rows_by_table.items()):
+                _write_parquet(rows, tables / f"{table}.parquet")
+            staged.replace(self._destination)
+        finally:
+            _clear(staged)
+
+
+def _write_manifest(destination: Path, manifest: RunManifest) -> None:
+    payload = asdict(manifest) | {"started_at_utc": manifest.started_at_utc.isoformat()}
+    destination.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    with destination.open("rb") as handle:
+        os.fsync(handle.fileno())
+
+
+def _write_parquet(rows: list[dict[str, ResultCell]], destination: Path) -> None:
+    columns = sorted({name for row in rows for name in row})
+    table = pa.table({name: [row.get(name) for row in rows] for name in columns})
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.register("results", table)
+        connection.execute("COPY results TO ? (FORMAT PARQUET)", [str(destination)])
+    finally:
+        connection.close()
+    with destination.open("rb") as handle:
+        os.fsync(handle.fileno())
+
+
+def _clear(directory: Path) -> None:
+    if not directory.exists():
+        return
+    for path in sorted(directory.rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    directory.rmdir()
