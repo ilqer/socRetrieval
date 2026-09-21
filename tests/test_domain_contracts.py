@@ -12,6 +12,7 @@ from bakeoff.domain.events import (
     CorpusSlice,
     EventEntities,
     EventLabels,
+    EventTemplate,
     NormalizedEvent,
 )
 from bakeoff.domain.metrics import (
@@ -147,6 +148,41 @@ def test_absent_labels_are_the_benign_case() -> None:
         labels=EventLabels(run_id="r1", step_label="T1110.001"),
     )
     assert labelled.is_attack_labelled
+
+
+def test_a_template_identifier_without_its_text_is_refused() -> None:
+    """A render profile made of template text cannot tell a lost text from an unmined event."""
+    with pytest.raises(InvalidConfigurationError, match="template"):
+        NormalizedEvent(
+            event_id="auth.log#1",
+            timestamp_utc=datetime(2026, 3, 1, 9, 0, tzinfo=UTC),
+            source_system="auth",
+            severity="info",
+            message="Accepted password for alice",
+            raw_line="...",
+            entities=EventEntities("intranet", "alice", "sshd", "10.1.0.15", "", ""),
+            template_id="t-login",
+        )
+
+
+def test_template_text_without_an_identifier_is_refused() -> None:
+    with pytest.raises(InvalidConfigurationError, match="template"):
+        NormalizedEvent(
+            event_id="auth.log#1",
+            timestamp_utc=datetime(2026, 3, 1, 9, 0, tzinfo=UTC),
+            source_system="auth",
+            severity="info",
+            message="Accepted password for alice",
+            raw_line="...",
+            entities=EventEntities("intranet", "alice", "sshd", "10.1.0.15", "", ""),
+            template=EventTemplate(text="Accepted password for <*>", parameters=("alice",)),
+        )
+
+
+def test_the_template_is_not_a_field_a_predicate_may_name() -> None:
+    """It is structural, like entities and labels: persisting it must not widen the wire schema."""
+    assert "template" not in NORMALISED_FIELD_NAMES
+    assert "template_id" in NORMALISED_FIELD_NAMES
 
 
 def test_a_rung_cannot_hold_more_events_than_its_size() -> None:

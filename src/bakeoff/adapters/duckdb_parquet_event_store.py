@@ -43,33 +43,33 @@ class DuckDbParquetEventStore:
             )
         # Written beside the destination and renamed, so a reader never sees half a slice. The
         # rename is atomic only within one filesystem, which is why the partial file lives here.
-        partial = destination.with_name(f".{destination.name}.partial")
+        partial_file = destination.with_name(f".{destination.name}.partial")
         try:
-            _write_parquet(rows, partial)
-            _flush_to_disk(partial)
-            partial.replace(destination)
+            _write_parquet(rows, partial_file)
+            _flush_to_disk(partial_file)
+            partial_file.replace(destination)
         finally:
-            partial.unlink(missing_ok=True)
+            partial_file.unlink(missing_ok=True)
 
     def read(self, corpus_slice: CorpusSlice) -> Iterator[NormalizedEvent]:
         source = self._require(corpus_slice)
         columns = ", ".join(EVENT_COLUMNS)
         connection = duckdb.connect(":memory:")
         try:
-            fetched = connection.execute(
+            rows_read = connection.execute(
                 f"SELECT {columns} FROM read_parquet(?) ORDER BY timestamp_utc, event_id",
                 [str(source)],
             ).fetchall()
         finally:
             connection.close()
-        return (to_normalized_event(EventRow(*row)) for row in fetched)
+        return (to_normalized_event(EventRow(*row)) for row in rows_read)
 
     def event_count(self, corpus_slice: CorpusSlice) -> int:
         source = self._require(corpus_slice)
         connection = duckdb.connect(":memory:")
         try:
-            found = connection.execute("SELECT count(*) FROM read_parquet(?)", [str(source)])
-            row = found.fetchone()
+            counted = connection.execute("SELECT count(*) FROM read_parquet(?)", [str(source)])
+            row = counted.fetchone()
         finally:
             connection.close()
         return int(row[0]) if row else 0
@@ -91,12 +91,7 @@ class DuckDbParquetEventStore:
 def _write_parquet(rows: list[EventRow], destination: Path) -> None:
     """Hands DuckDB one columnar table; inserting row by row took minutes at 100k events."""
     columns = {column: [getattr(row, column) for row in rows] for column in EVENT_COLUMNS}
-    schema = pa.schema(
-        [
-            pa.field(column, pa.timestamp("us") if column == "timestamp_utc" else pa.string())
-            for column in EVENT_COLUMNS
-        ]
-    )
+    schema = pa.schema([pa.field(column, _column_type(column)) for column in EVENT_COLUMNS])
     table = pa.table(columns, schema=schema)
     connection = duckdb.connect(":memory:")
     try:
@@ -104,6 +99,15 @@ def _write_parquet(rows: list[EventRow], destination: Path) -> None:
         connection.execute("COPY events TO ? (FORMAT PARQUET)", [str(destination)])
     finally:
         connection.close()
+
+
+def _column_type(column: str) -> pa.DataType:
+    """Everything is text except the instant and the masked-out template parameters."""
+    if column == "timestamp_utc":
+        return pa.timestamp("us")
+    if column == "template_parameters":
+        return pa.list_(pa.string())
+    return pa.string()
 
 
 def _flush_to_disk(path: Path) -> None:

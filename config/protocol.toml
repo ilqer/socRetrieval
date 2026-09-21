@@ -100,6 +100,11 @@ value = 0
 status = "frozen"
 source = "§3 r4 · event and session units have natural boundaries; applies only to the fixed-window variant"
 
+[chunking.fixed_window_lines]
+value = 25
+status = "frozen"
+source = "§3 r4 · 25 lines [2605.18015]. The sweep label chunking.index_unit = fixed_25_line_window carries this number in its name; it is declared here so that nothing has to parse a constant out of a label"
+
 [chunking.fixed_window_overlap_lines]
 value = 3
 status = "frozen"

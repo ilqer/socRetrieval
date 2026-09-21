@@ -84,9 +84,9 @@ def build_corpus_rungs(
     same thing at every rung. Mining after the cut would let each rung learn its own templates and
     make the with-and-without-Drain ablation differ between scales for reasons unrelated to it.
     """
-    templated = annotate_with_templates(loader.load(data_root), miner)
+    events_with_templates = annotate_with_templates(loader.load(data_root), miner)
     units = build_sampling_units(
-        templated.events, options.session_key_names, options.inactivity_split_minutes
+        events_with_templates, options.session_key_names, options.inactivity_split_minutes
     )
     selections = subsample_preserving_anomaly_ratio(
         units,
@@ -95,8 +95,8 @@ def build_corpus_rungs(
         options.pinned_unit_ids,
         pinned_from_rung=pin_bedrock_units(units, options.bedrock),
     )
-    events_by_id = {event.event_id: event for event in templated.events}
-    planned = [
+    events_by_id = {event.event_id: event for event in events_with_templates}
+    rungs_to_write = [
         (
             CorpusSlice(
                 corpus_id=options.corpus_id,
@@ -111,11 +111,11 @@ def build_corpus_rungs(
     ]
     # A written slice cannot be taken back, so refuse before writing any rung if one already
     # exists; otherwise a rebuild would leave the smaller rungs new and the larger one old.
-    for corpus_slice, _ in planned:
+    for corpus_slice, _ in rungs_to_write:
         _refuse_if_written(store, corpus_slice)
-    for corpus_slice, chosen in planned:
-        store.write(corpus_slice, chosen)
-    return tuple(corpus_slice for corpus_slice, _ in planned)
+    for corpus_slice, events_of_rung in rungs_to_write:
+        store.write(corpus_slice, events_of_rung)
+    return tuple(corpus_slice for corpus_slice, _ in rungs_to_write)
 
 
 def _refuse_if_written(store: EventStore, corpus_slice: CorpusSlice) -> None:
@@ -146,39 +146,48 @@ def verify_corpus_rungs(
     largest_attack_unit = max((len(unit.event_ids) for unit in units if unit.is_attack), default=0)
     attack_events = sum(len(unit.event_ids) for unit in units if unit.is_attack)
 
-    ordered = sorted(slices, key=lambda corpus_slice: corpus_slice.rung_size)
-    stored = {corpus_slice.rung_size: tuple(store.read(corpus_slice)) for corpus_slice in ordered}
+    slices_by_size = sorted(slices, key=lambda corpus_slice: corpus_slice.rung_size)
+    events_by_rung_size = {
+        corpus_slice.rung_size: tuple(store.read(corpus_slice)) for corpus_slice in slices_by_size
+    }
     violations: list[RuleViolation] = []
-    violations.extend(_nesting_violations(ordered, stored))
-    for corpus_slice in ordered:
-        present = {event.event_id for event in stored[corpus_slice.rung_size]}
-        violations.extend(_partial_unit_violations(corpus_slice.rung_size, present, units))
+    violations.extend(_nesting_violations(slices_by_size, events_by_rung_size))
+    for corpus_slice in slices_by_size:
+        event_ids_in_rung = {
+            event.event_id for event in events_by_rung_size[corpus_slice.rung_size]
+        }
+        violations.extend(
+            _partial_unit_violations(corpus_slice.rung_size, event_ids_in_rung, units)
+        )
         violations.extend(
             _ratio_violations(
                 corpus_slice.rung_size,
-                stored[corpus_slice.rung_size],
+                events_by_rung_size[corpus_slice.rung_size],
                 attack_events,
                 len(source_events),
                 largest_attack_unit,
             )
         )
     return VerificationReport(
-        checked_rung_sizes=tuple(corpus_slice.rung_size for corpus_slice in ordered),
+        checked_rung_sizes=tuple(corpus_slice.rung_size for corpus_slice in slices_by_size),
         violations=tuple(violations),
     )
 
 
 def _nesting_violations(
-    ordered: Sequence[CorpusSlice], stored: dict[int, tuple[NormalizedEvent, ...]]
+    slices_by_size: Sequence[CorpusSlice],
+    events_by_rung_size: dict[int, tuple[NormalizedEvent, ...]],
 ) -> list[RuleViolation]:
     selections = [
         RungSelection(
             rung_size=corpus_slice.rung_size,
             unit_ids=(),
-            event_ids=tuple(event.event_id for event in stored[corpus_slice.rung_size]),
+            event_ids=tuple(
+                event.event_id for event in events_by_rung_size[corpus_slice.rung_size]
+            ),
             attack_event_count=0,
         )
-        for corpus_slice in ordered
+        for corpus_slice in slices_by_size
     ]
     try:
         check_rungs_are_nested(selections)
@@ -188,16 +197,17 @@ def _nesting_violations(
 
 
 def _partial_unit_violations(
-    rung_size: int, present: set[str], units: Sequence[SamplingUnit]
+    rung_size: int, event_ids_in_rung: set[str], units: Sequence[SamplingUnit]
 ) -> list[RuleViolation]:
     violations: list[RuleViolation] = []
     for unit in units:
-        found = sum(event_id in present for event_id in unit.event_ids)
-        if 0 < found < len(unit.event_ids):
+        events_of_unit_in_rung = sum(event_id in event_ids_in_rung for event_id in unit.event_ids)
+        if 0 < events_of_unit_in_rung < len(unit.event_ids):
             violations.append(
                 RuleViolation(
                     RULE_SUBSAMPLE_DRAWS_WHOLE_UNITS,
-                    f"rung {rung_size} holds {found} of {len(unit.event_ids)} events of "
+                    f"rung {rung_size} holds {events_of_unit_in_rung} of "
+                    f"{len(unit.event_ids)} events of "
                     f"{unit.unit_id}",
                 )
             )
@@ -213,14 +223,16 @@ def _ratio_violations(
 ) -> list[RuleViolation]:
     """A rung fills attack events by whole units, so it may fall short of its target by less than
     the largest attack unit, and it may never exceed it."""
-    target = (2 * corpus_attack_events * rung_size + corpus_events) // (2 * corpus_events)
-    realised = sum(event.is_attack_labelled for event in events)
-    if 0 <= target - realised < max(largest_attack_unit, 1):
+    wanted_attack_events = (2 * corpus_attack_events * rung_size + corpus_events) // (
+        2 * corpus_events
+    )
+    actual_attack_events = sum(event.is_attack_labelled for event in events)
+    if 0 <= wanted_attack_events - actual_attack_events < max(largest_attack_unit, 1):
         return []
     return [
         RuleViolation(
             RULE_ANOMALY_RATIO_IS_NATIVE,
-            f"rung {rung_size} holds {realised} attack events; the native ratio calls for "
-            f"{target} (at most {largest_attack_unit - 1} short)",
+            f"rung {rung_size} holds {actual_attack_events} attack events; the native ratio calls "
+            f"for {wanted_attack_events} (at most {largest_attack_unit - 1} short)",
         )
     ]

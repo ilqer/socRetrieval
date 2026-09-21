@@ -24,7 +24,7 @@ from bakeoff.domain.retrieval import (
     IndexStatistics,
     RetrievalResult,
     RetrievedEvidence,
-    ScoredEventId,
+    ScoredDocument,
 )
 from bakeoff.domain.run_configuration import RunConfiguration
 from bakeoff.domain.verdicts import GenerationResult
@@ -74,15 +74,15 @@ class LexicalIndex(Protocol):
 
     def build(self, documents: Sequence[IndexedDocument]) -> IndexStatistics: ...
 
-    def search(self, query_text: str, depth: int) -> tuple[ScoredEventId, ...]: ...
+    def search(self, query_text: str, depth: int) -> tuple[ScoredDocument, ...]: ...
 
 
 class VectorIndex(Protocol):
     """Exact search only. Approximation would add a recall confound unrelated to the arm."""
 
-    def build(self, event_ids: Sequence[str], vectors: FloatMatrix) -> IndexStatistics: ...
+    def build(self, document_ids: Sequence[str], vectors: FloatMatrix) -> IndexStatistics: ...
 
-    def search(self, query_vector: FloatVector, depth: int) -> tuple[ScoredEventId, ...]: ...
+    def search(self, query_vector: FloatVector, depth: int) -> tuple[ScoredDocument, ...]: ...
 
 
 class EmbeddingModel(Protocol):

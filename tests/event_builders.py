@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from bakeoff.domain.events import EventEntities, EventLabels, NormalizedEvent
+from bakeoff.domain.events import EventEntities, EventLabels, EventTemplate, NormalizedEvent
 
 DAY = datetime(2026, 3, 1, tzinfo=UTC)
 
@@ -28,10 +28,22 @@ def make_event(
     severity: str = "info",
     source_system: str = "auth",
     template_id: str | None = None,
+    template_text: str | None = None,
+    template_parameters: tuple[str, ...] = (),
     run_id: str | None = None,
     step_label: str | None = None,
 ) -> NormalizedEvent:
     labels = EventLabels(run_id, step_label) if run_id and step_label else None
+    # An event carries its template identifier and the text together or not at all, so a test
+    # naming only the identifier gets the message as its template text.
+    template = (
+        EventTemplate(
+            text=template_text if template_text is not None else message,
+            parameters=template_parameters,
+        )
+        if template_id is not None
+        else None
+    )
     return NormalizedEvent(
         event_id=event_id,
         timestamp_utc=at(clock),
@@ -41,5 +53,6 @@ def make_event(
         raw_line=message,
         entities=EventEntities(host, user, process, source_ip, destination_ip, ""),
         template_id=template_id,
+        template=template,
         labels=labels,
     )

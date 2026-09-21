@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 
-from bakeoff.domain.events import EventEntities, EventLabels, NormalizedEvent
+from bakeoff.domain.events import EventEntities, EventLabels, EventTemplate, NormalizedEvent
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +22,10 @@ class EventRow:
     message: str
     raw_line: str
     template_id: str | None
+    template_text: str | None
+    template_parameters: Sequence[str]
+    """A list column: DuckDB hands back a list, and the mapper into the domain makes it a tuple."""
+
     host_name: str
     user_name: str
     process_name: str
@@ -45,6 +50,8 @@ def to_event_row(event: NormalizedEvent) -> EventRow:
         message=event.message,
         raw_line=event.raw_line,
         template_id=event.template_id,
+        template_text=event.template.text if event.template else None,
+        template_parameters=event.template.parameters if event.template else (),
         host_name=entities.host_name,
         user_name=entities.user_name,
         process_name=entities.process_name,
@@ -58,6 +65,13 @@ def to_event_row(event: NormalizedEvent) -> EventRow:
 
 def to_normalized_event(row: EventRow) -> NormalizedEvent:
     has_labels = row.label_run_id is not None and row.label_step_label is not None
+    # The text decides, not the identifier: an event carries both or neither, and the domain
+    # refuses the mismatch, so a half-written row fails here rather than rendering as blank.
+    template = (
+        EventTemplate(text=row.template_text, parameters=tuple(row.template_parameters))
+        if row.template_text is not None
+        else None
+    )
     return NormalizedEvent(
         event_id=row.event_id,
         timestamp_utc=row.timestamp_utc.replace(tzinfo=UTC),
@@ -66,6 +80,7 @@ def to_normalized_event(row: EventRow) -> NormalizedEvent:
         message=row.message,
         raw_line=row.raw_line,
         template_id=row.template_id,
+        template=template,
         entities=EventEntities(
             host_name=row.host_name,
             user_name=row.user_name,

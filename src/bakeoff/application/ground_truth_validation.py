@@ -110,7 +110,7 @@ def validate_ground_truth(
     naming a corpus nobody declared is a violation, so a misspelt corpus cannot skip validation.
     """
     in_scope = [query for query in queries if query.corpus_id == scope.corpus_id]
-    elsewhere = [
+    for_another_corpus = [
         query
         for query in queries
         if query.corpus_id != scope.corpus_id and query.corpus_id in scope.known_corpus_ids
@@ -130,7 +130,7 @@ def validate_ground_truth(
         violations.extend(_split_violations(queries, split, targets))
     return GroundTruthReport(
         validated_query_count=len(in_scope),
-        unvalidated_query_count=len(elsewhere),
+        unvalidated_query_count=len(for_another_corpus),
         violations=tuple(violations),
     )
 
@@ -210,25 +210,29 @@ def _query_violations(
                 f"{query.query_id} needs {missing} at rung {query.minimum_rung}, which lacks them",
             )
         )
-    used = sorted(size for size in rungs if size >= query.minimum_rung)
-    golds = {size: compute_gold(query, scope.events_by_rung[size]) for size in used}
+    rungs_the_query_is_used_at = sorted(size for size in rungs if size >= query.minimum_rung)
+    gold_by_rung_size = {
+        rung_size: compute_gold(query, scope.events_by_rung[rung_size])
+        for rung_size in rungs_the_query_is_used_at
+    }
     violations.extend(_anchor_violations(query, at_minimum))
     violations.extend(_seed_violations(query, at_minimum))
-    violations.extend(_abstention_violations(query, golds))
-    violations.extend(_hard_negative_content_violations(query, at_minimum, golds))
+    violations.extend(_abstention_violations(query, gold_by_rung_size))
+    violations.extend(_hard_negative_content_violations(query, at_minimum, gold_by_rung_size))
     return violations
 
 
 def _hard_negative_count_violations(
     query: EvaluationQuery, targets: GroundTruthTargets
 ) -> list[RuleViolation]:
-    distinct = len(set(query.hard_negative_ids))
-    if distinct >= targets.minimum_hard_negatives_per_query:
+    distinct_hard_negatives = len(set(query.hard_negative_ids))
+    if distinct_hard_negatives >= targets.minimum_hard_negatives_per_query:
         return []
     return [
         RuleViolation(
             RULE_HARD_NEGATIVES_MEET_MINIMUM,
-            f"{query.query_id} names {distinct} distinct hard negatives; the protocol needs "
+            f"{query.query_id} names {distinct_hard_negatives} distinct hard negatives; the "
+            f"protocol needs "
             f"{targets.minimum_hard_negatives_per_query}",
         )
     ]
@@ -287,34 +291,41 @@ def _seed_violations(
 
 
 def _abstention_violations(
-    query: EvaluationQuery, golds: Mapping[int, GoldSet]
+    query: EvaluationQuery, gold_by_rung_size: Mapping[int, GoldSet]
 ) -> list[RuleViolation]:
     if query.expected.should_abstain:
-        return _abstaining_query_violations(query, golds)
-    empty = [size for size, gold in golds.items() if gold.is_null_query]
-    if not empty:
+        return _abstaining_query_violations(query, gold_by_rung_size)
+    rungs_with_empty_gold = [
+        rung_size for rung_size, gold in gold_by_rung_size.items() if gold.is_null_query
+    ]
+    if not rungs_with_empty_gold:
         return []
     return [
         RuleViolation(
             RULE_NULL_QUERY_REQUIRES_ABSTENTION,
-            f"{query.query_id} has an empty gold set at rung {empty[0]} but expects an answer: "
+            f"{query.query_id} has an empty gold set at rung {rungs_with_empty_gold[0]} but "
+            "expects an answer: "
             "empty by accident, not by design. Fix the query, or mark it as one that abstains",
         )
     ]
 
 
 def _abstaining_query_violations(
-    query: EvaluationQuery, golds: Mapping[int, GoldSet]
+    query: EvaluationQuery, gold_by_rung_size: Mapping[int, GoldSet]
 ) -> list[RuleViolation]:
     violations: list[RuleViolation] = []
-    answerable = [(size, len(gold.event_ids)) for size, gold in golds.items() if gold.event_ids]
-    if answerable:
-        size, count = answerable[0]
+    rungs_with_an_answer = [
+        (rung_size, len(gold.event_ids))
+        for rung_size, gold in gold_by_rung_size.items()
+        if gold.event_ids
+    ]
+    if rungs_with_an_answer:
+        rung_size, answer_count = rungs_with_an_answer[0]
         violations.append(
             RuleViolation(
                 RULE_ABSTENTION_REQUIRES_NULL_QUERY,
-                f"{query.query_id} expects abstention but its gold set holds {count} events at "
-                f"rung {size}",
+                f"{query.query_id} expects abstention but its gold set holds "
+                f"{answer_count} events at rung {rung_size}",
             )
         )
     if query.expected.answer_set:
@@ -330,10 +341,10 @@ def _abstaining_query_violations(
 def _hard_negative_content_violations(
     query: EvaluationQuery,
     at_minimum: Mapping[str, NormalizedEvent],
-    golds: Mapping[int, GoldSet],
+    gold_by_rung_size: Mapping[int, GoldSet],
 ) -> list[RuleViolation]:
     anchor_event = at_minimum.get(query.anchor.event_id)
-    gold_ids = {event_id for gold in golds.values() for event_id in gold.event_ids}
+    gold_ids = {event_id for gold in gold_by_rung_size.values() for event_id in gold.event_ids}
     violations: list[RuleViolation] = []
     for event_id in dict.fromkeys(query.hard_negative_ids):
         event = at_minimum.get(event_id)

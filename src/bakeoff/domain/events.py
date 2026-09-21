@@ -26,6 +26,19 @@ class EventLabels:
 
 
 @dataclass(frozen=True, slots=True)
+class EventTemplate:
+    """The mined template behind an event's identifier, and the values masked out of the line.
+
+    Carried on the event rather than in a table keyed by template identifier: the no-op miner of
+    the Drain3 ablation gives every message the same identifier and its own text, so that mapping
+    is not a function and a side table would collapse the control arm into one template.
+    """
+
+    text: str
+    parameters: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TemplateAssignment:
     template_id: str
     template: str
@@ -43,12 +56,19 @@ class NormalizedEvent:
     entities: EventEntities
     template_id: str | None = None
     labels: EventLabels | None = None
+    template: EventTemplate | None = None
 
     def __post_init__(self) -> None:
         if not self.event_id:
             raise InvalidConfigurationError("an event needs an identifier")
         if self.timestamp_utc.tzinfo is None:
             raise InvalidConfigurationError(f"{self.event_id}: timestamp carries no timezone")
+        # An identifier whose text is absent renders as the empty string and is indistinguishable
+        # from an event nobody mined, so the two are written and read together or not at all.
+        if (self.template is None) != (self.template_id is None):
+            raise InvalidConfigurationError(
+                f"{self.event_id}: a template identifier and its text are stored together"
+            )
 
     @property
     def is_attack_labelled(self) -> bool:
@@ -56,7 +76,7 @@ class NormalizedEvent:
 
 
 def _queryable_field_names() -> tuple[str, ...]:
-    structural = {"entities", "labels"}
+    structural = {"entities", "labels", "template"}
     own = tuple(field.name for field in fields(NormalizedEvent) if field.name not in structural)
     entity = tuple(field.name for field in fields(EventEntities))
     return own + entity

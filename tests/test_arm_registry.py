@@ -6,7 +6,10 @@ from collections.abc import Mapping
 
 import pytest
 
+from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
+from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import (
+    ArmDependencies,
     build_arm,
     is_registered,
     register_arm,
@@ -18,6 +21,7 @@ from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult
+from fake_lexical_index import FakeLexicalIndex
 
 
 class PassthroughRetriever:
@@ -47,30 +51,63 @@ class PassthroughRetriever:
 
 def _register_passthrough(arm_id: str) -> None:
     @register_arm(arm_id)
-    def build(_protocol: ProtocolConstants, _options: Mapping[str, ProtocolValue]) -> Retriever:
+    def build(_dependencies: ArmDependencies, _options: Mapping[str, ProtocolValue]) -> Retriever:
         return PassthroughRetriever(arm_id)
 
 
+@pytest.fixture
+def dependencies(protocol: ProtocolConstants) -> ArmDependencies:
+    return ArmDependencies(
+        protocol=protocol,
+        event_store=InMemoryEventStore(),
+        clock=SystemClock(),
+        new_lexical_index=FakeLexicalIndex,
+    )
+
+
 @pytest.mark.usefixtures("empty_arm_registry")
-def test_registering_an_arm_makes_it_buildable(protocol: ProtocolConstants) -> None:
+def test_registering_an_arm_makes_it_buildable(dependencies: ArmDependencies) -> None:
     _register_passthrough("a9_passthrough")
     assert is_registered("a9_passthrough")
     assert registered_arm_ids() == ("a9_passthrough",)
-    built = build_arm("a9_passthrough", protocol, {})
+    built = build_arm("a9_passthrough", dependencies, {})
     assert built.arm_id == "a9_passthrough"
 
 
 @pytest.mark.usefixtures("empty_arm_registry")
-def test_an_unknown_arm_names_what_is_actually_available(protocol: ProtocolConstants) -> None:
-    _register_passthrough("a1_bm25")
-    with pytest.raises(UnknownArmError, match="a1_bm25"):
-        build_arm("a4_rerank", protocol, {})
+def test_an_arm_is_handed_what_it_needs_to_run(dependencies: ArmDependencies) -> None:
+    """An arm reads a slice and builds an index; configuration alone cannot construct one."""
+    seen: list[ArmDependencies] = []
+
+    @register_arm("a9_recording")
+    def build(given: ArmDependencies, _options: Mapping[str, ProtocolValue]) -> Retriever:
+        seen.append(given)
+        return PassthroughRetriever("a9_recording")
+
+    build_arm("a9_recording", dependencies, {})
+
+    assert seen[0].event_store is dependencies.event_store
+    assert seen[0].protocol is dependencies.protocol
+    assert isinstance(seen[0].new_lexical_index(), FakeLexicalIndex)
 
 
 @pytest.mark.usefixtures("empty_arm_registry")
-def test_an_empty_registry_says_so(protocol: ProtocolConstants) -> None:
+def test_each_arm_gets_its_own_index(dependencies: ArmDependencies) -> None:
+    """One instance shared across rungs would carry the previous rung's documents into the next."""
+    assert dependencies.new_lexical_index() is not dependencies.new_lexical_index()
+
+
+@pytest.mark.usefixtures("empty_arm_registry")
+def test_an_unknown_arm_names_what_is_actually_available(dependencies: ArmDependencies) -> None:
+    _register_passthrough("a1_bm25")
+    with pytest.raises(UnknownArmError, match="a1_bm25"):
+        build_arm("a4_rerank", dependencies, {})
+
+
+@pytest.mark.usefixtures("empty_arm_registry")
+def test_an_empty_registry_says_so(dependencies: ArmDependencies) -> None:
     with pytest.raises(UnknownArmError, match="nothing yet"):
-        build_arm("a1_bm25", protocol, {})
+        build_arm("a1_bm25", dependencies, {})
 
 
 @pytest.mark.usefixtures("empty_arm_registry")

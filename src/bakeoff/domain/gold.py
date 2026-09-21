@@ -72,8 +72,9 @@ def precedent_gold(seed: SeedIncident, rung_events: Iterable[NormalizedEvent]) -
         and event.labels.step_label in wanted_steps
         and event.labels.run_id != seed.run_id
     ]
-    ordered = _in_time_order(matched)
-    return _grouped(ordered, lambda event: _label_of(event, include_run=True))
+    return _group_into_findings(
+        _in_time_order(matched), lambda event: _label_of(event, include_run=True)
+    )
 
 
 def chain_gold(seed: SeedIncident, rung_events: Iterable[NormalizedEvent]) -> GoldSet:
@@ -88,7 +89,9 @@ def chain_gold(seed: SeedIncident, rung_events: Iterable[NormalizedEvent]) -> Go
         for event in rung_events
         if event.labels is not None and event.labels.run_id == seed.run_id
     ]
-    return _grouped(_in_time_order(matched), lambda event: _label_of(event, include_run=False))
+    return _group_into_findings(
+        _in_time_order(matched), lambda event: _label_of(event, include_run=False)
+    )
 
 
 def _in_time_order(events: Iterable[NormalizedEvent]) -> list[NormalizedEvent]:
@@ -102,11 +105,16 @@ def _label_of(event: NormalizedEvent, *, include_run: bool) -> str:
     return f"{labels.run_id}/{labels.step_label}" if include_run else labels.step_label
 
 
-def _grouped(ordered: list[NormalizedEvent], group_of: Callable[[NormalizedEvent], str]) -> GoldSet:
-    members: dict[str, list[str]] = {}
-    for event in ordered:
-        members.setdefault(group_of(event), []).append(event.event_id)
+def _group_into_findings(
+    events_in_time_order: list[NormalizedEvent], group_of: Callable[[NormalizedEvent], str]
+) -> GoldSet:
+    event_ids_by_group: dict[str, list[str]] = {}
+    for event in events_in_time_order:
+        event_ids_by_group.setdefault(group_of(event), []).append(event.event_id)
     return GoldSet(
-        event_ids=tuple(event.event_id for event in ordered),
-        groups=tuple(GoldGroup(group_id, tuple(ids)) for group_id, ids in members.items()),
+        event_ids=tuple(event.event_id for event in events_in_time_order),
+        groups=tuple(
+            GoldGroup(group_id, tuple(event_ids))
+            for group_id, event_ids in event_ids_by_group.items()
+        ),
     )

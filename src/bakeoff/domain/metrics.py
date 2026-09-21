@@ -4,7 +4,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.gold import GoldSet
+from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.queries import QueryClass
+from bakeoff.domain.retrieval import IndexStatistics
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,11 +105,40 @@ class ScoringRequest:
     """What both scorers need to turn raw results into measurements, carried as one payload."""
 
     query_class: QueryClass
-    gold_by_query_id: Mapping[str, frozenset[str]]
-    null_query_ids: frozenset[str]
+    gold_by_query_id: Mapping[str, GoldSet]
+    index_statistics: IndexStatistics
+    recall_depths: tuple[int, ...]
+    hit_depths: tuple[int, ...]
+    precedent_depth: int
+    """Both PRECEDENT metrics are reported at this one depth, and `PrecedentRetrievalMetrics`
+    spells it into its field names. Changing `metrics.ndcg_at_k` means renaming those fields."""
 
-    def gold_for(self, query_id: str) -> frozenset[str]:
-        return self.gold_by_query_id.get(query_id, frozenset())
+    @classmethod
+    def from_protocol(
+        cls,
+        protocol: ProtocolConstants,
+        query_class: QueryClass,
+        gold_by_query_id: Mapping[str, GoldSet],
+        index_statistics: IndexStatistics,
+    ) -> ScoringRequest:
+        ndcg_depths = protocol.require_integers("metrics.ndcg_at_k")
+        if len(ndcg_depths) != 1:
+            raise InvalidConfigurationError(
+                f"metrics.ndcg_at_k names {list(ndcg_depths)}; PrecedentRetrievalMetrics reports "
+                "one depth and names it in its fields"
+            )
+        return cls(
+            query_class=query_class,
+            gold_by_query_id=gold_by_query_id,
+            index_statistics=index_statistics,
+            recall_depths=protocol.require_integers("metrics.recall_at_k"),
+            hit_depths=protocol.require_integers("metrics.hit_at_k"),
+            precedent_depth=ndcg_depths[0],
+        )
+
+    def gold_for(self, query_id: str) -> GoldSet:
+        return self.gold_by_query_id.get(query_id, GoldSet(()))
 
     def is_null_query(self, query_id: str) -> bool:
-        return query_id in self.null_query_ids
+        """Derived, never stored beside the gold set: the two could then disagree."""
+        return self.gold_for(query_id).is_null_query

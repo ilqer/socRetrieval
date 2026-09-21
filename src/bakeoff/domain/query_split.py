@@ -101,12 +101,12 @@ def require_selection_on_tuning_split(
     Selecting on the queries that are reported is the failure the split exists to prevent, and it
     is independent of how large the sweep was.
     """
-    offending = sorted(
+    reporting_queries = sorted(
         query.query_id for query in queries if split.role_of(query) is not SplitRole.TUNING
     )
-    if offending:
+    if reporting_queries:
         raise SelectionSplitViolationError(
-            f"configuration selection was given reporting queries: {offending[:5]}"
+            f"configuration selection was given reporting queries: {reporting_queries[:5]}"
         )
 
 
@@ -123,10 +123,11 @@ def _clusters_by_stratum(queries: list[EvaluationQuery]) -> dict[tuple[str, str]
     stratum_of_cluster: dict[str, tuple[str, str]] = {}
     for query in queries:
         stratum = (query.corpus_id, query.query_class.value)
-        known = stratum_of_cluster.setdefault(query.cluster_id, stratum)
-        if known != stratum:
+        first_stratum = stratum_of_cluster.setdefault(query.cluster_id, stratum)
+        if first_stratum != stratum:
             raise InvalidConfigurationError(
-                f"cluster {query.cluster_id} spans {known} and {stratum}: a paraphrase must share "
+                f"cluster {query.cluster_id} spans {first_stratum} and {stratum}: a paraphrase "
+                "must share "
                 "its seed's corpus and class, or the split cannot keep the cluster whole"
             )
         clusters[stratum].add(query.cluster_id)

@@ -19,16 +19,16 @@ def resolve_data_root(from_command_line: Path | None) -> Path:
     Corpora live on one machine only, so a command that fell back to a guess could write a corpus
     onto the development laptop.
     """
-    chosen = from_command_line or (
+    data_root = from_command_line or (
         Path(os.environ[DATA_ROOT_VARIABLE]) if os.environ.get(DATA_ROOT_VARIABLE) else None
     )
-    if chosen is None:
+    if data_root is None:
         raise CorpusNotAvailableError(
             f"no data root: pass --data-root or set {DATA_ROOT_VARIABLE} to an existing directory"
         )
-    if not chosen.is_dir():
-        raise CorpusNotAvailableError(f"the data root {chosen} does not exist")
-    return chosen
+    if not data_root.is_dir():
+        raise CorpusNotAvailableError(f"the data root {data_root} does not exist")
+    return data_root
 
 
 def file_digest(path: Path) -> str:
