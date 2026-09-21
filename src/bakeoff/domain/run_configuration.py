@@ -1,28 +1,14 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
-from enum import Enum
 
 from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.hashing import canonical_digest
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import QueryClass
 
 UNRESOLVED = "pending"
-
-
-def _canonical(value: object) -> object:
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, Mapping):
-        return {str(key): _canonical(value[key]) for key in sorted(value, key=str)}
-    if isinstance(value, tuple | list):
-        return [_canonical(item) for item in value]
-    if value is None or isinstance(value, str | int | float | bool):
-        return value
-    raise InvalidConfigurationError(f"{type(value).__name__} cannot enter a config hash")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,9 +49,7 @@ class RunConfiguration:
 
     @property
     def config_hash(self) -> str:
-        payload = {field.name: _canonical(getattr(self, field.name)) for field in fields(self)}
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        return canonical_digest({field.name: getattr(self, field.name) for field in fields(self)})
 
     @property
     def short_config_hash(self) -> str:
@@ -73,7 +57,18 @@ class RunConfiguration:
 
     @property
     def cell_id(self) -> str:
-        return f"{self.corpus_id}/{self.query_class.value}/{self.rung_size}/{self.arm_id}"
+        """The cell this run reports into: corpus, class and rung, with every arm inside it.
+
+        The arm is deliberately not part of it. Holm-Bonferroni corrects across the arms of one
+        cell (protocol `significance.multiplicity_correction`), and results are never pooled
+        across cells (protocol `reporting.pool_across_classes_rungs_or_corpora`).
+        """
+        return f"{self.corpus_id}/{self.query_class.value}/{self.rung_size}"
+
+    @property
+    def arm_cell_id(self) -> str:
+        """One arm's slot in its cell, which is what a single run configuration measures."""
+        return f"{self.cell_id}/{self.arm_id}"
 
     @property
     def is_fully_resolved(self) -> bool:

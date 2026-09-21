@@ -9,12 +9,13 @@ settings.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
 from bakeoff import __version__
+from bakeoff.adapters.bm25s_lexical_index import Bm25sLexicalIndex, Bm25sOptions
 from bakeoff.adapters.corpora_file import (
     CORPORA_FILE_NAME,
     CorpusManifestEntry,
@@ -27,9 +28,10 @@ from bakeoff.adapters.fixture_corpus_loader import FixtureCorpusLoader
 from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
 from bakeoff.adapters.protocol_file import load_protocol_constants
 from bakeoff.adapters.system_clock import SystemClock
-from bakeoff.application.ports import Clock, CorpusLoader, TemplateMiner
+from bakeoff.application.arm_registry import ArmDependencies
+from bakeoff.application.ports import Clock, CorpusLoader, EventStore, LexicalIndex, TemplateMiner
 from bakeoff.domain.errors import CorpusNotAvailableError, InvalidConfigurationError
-from bakeoff.domain.protocol import ProtocolConstants
+from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.run_configuration import UNRESOLVED, RunConfiguration
 
@@ -52,7 +54,14 @@ class Composition:
     reference_run: RunConfiguration
 
 
+def register_every_arm() -> None:
+    """Imports each arm so its `@register_arm` runs. One line per arm, and nothing else
+    anywhere refers to an arm by name (ARCHITECTURE section 6.4)."""
+    from bakeoff.adapters import bm25_arm, shortcut_arms  # noqa: F401, PLC0415
+
+
 def compose(config_directory: Path | None = None) -> Composition:
+    register_every_arm()
     resolved = resolve_config_directory(config_directory)
     protocol = load_protocol_constants(resolved)
     corpora = load_corpus_manifest(resolved)
@@ -110,6 +119,23 @@ def reference_run_configuration(
         per_event_token_cap=protocol.require_integer("evidence.per_event_token_cap"),
         hardware_profile=hardware_profile(),
         lockfile_hash=short_file_digest(lockfile) if lockfile.is_file() else UNRESOLVED,
+    )
+
+
+def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDependencies:
+    """What every arm is handed, wired here so no arm discovers its own collaborators."""
+
+    def new_lexical_index(options: Mapping[str, ProtocolValue]) -> LexicalIndex:
+        """A fresh index per corpus slice, configured by the sweep's own lexical options."""
+        return Bm25sLexicalIndex(
+            Bm25sOptions.from_arm_options(composition.protocol, options), composition.clock
+        )
+
+    return ArmDependencies(
+        protocol=composition.protocol,
+        event_store=event_store,
+        clock=composition.clock,
+        new_lexical_index=new_lexical_index,
     )
 
 

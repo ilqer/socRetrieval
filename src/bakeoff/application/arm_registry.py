@@ -22,12 +22,16 @@ class ArmDependencies:
     and times itself, and most build an index. Indexes arrive as factories rather than instances
     because an arm builds one per corpus slice, and a shared instance would carry the previous
     rung's documents into the next one.
+
+    The index factory is handed the arm's options, because a lexical sweep moves what the index
+    itself is - `lexical.k1`, `lexical.b`, `lexical.emit_subtokens`. The arm passes its options
+    along and never learns which implementation it got.
     """
 
     protocol: ProtocolConstants
     event_store: EventStore
     clock: Clock
-    new_lexical_index: Callable[[], LexicalIndex]
+    new_lexical_index: Callable[[Mapping[str, ProtocolValue]], LexicalIndex]
 
 
 type ArmFactory = Callable[[ArmDependencies, Mapping[str, ProtocolValue]], Retriever]

@@ -1,0 +1,299 @@
+"""The sweep runner: arm x rung x class, selected on one split and reported on the other.
+
+The two rules this file exists to hold are the ones no number in the results table can reveal
+once they have been broken: a configuration chosen on the queries it is then reported on, and an
+arm that swept thousands of configurations compared against one that swept twelve as though they
+had the same number of chances.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+
+import pytest
+
+from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
+from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
+from bakeoff.adapters.system_clock import SystemClock
+from bakeoff.application.arm_registry import ArmDependencies, register_arm
+from bakeoff.application.retrieval_sweep import RetrievalSweep, SweepDependencies
+from bakeoff.domain.errors import InvalidConfigurationError, SelectionSplitViolationError
+from bakeoff.domain.events import CorpusSlice, NormalizedEvent
+from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
+from bakeoff.domain.queries import EvaluationQuery, QueryClass
+from bakeoff.domain.query_split import QuerySplit, SplitRole
+from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult, RetrievedEvidence
+from bakeoff.domain.retrieval_scoring import RankedListScorer
+from bakeoff.domain.sweep_plan import ArmSweep, ClosedSelection, SweepPlan
+from bakeoff.entrypoints.compose import Composition
+from event_builders import make_event
+from query_builders import make_query
+
+CORPUS_ID = "fixture"
+RUNG_SIZE = 12
+ARM_ID = "rotating"
+
+# alice appears on e3 alone, so a point lookup for her has exactly one gold event.
+EVENTS = (
+    make_event("e1", "09:00:00", user="bob"),
+    make_event("e2", "09:01:00", user="carol"),
+    make_event("e3", "09:02:00", user="alice"),
+    make_event("e4", "09:03:00", user="dave"),
+)
+
+
+class RotatingArm:
+    """Returns the slice in a fixed order, rotated by however many places its options ask for.
+
+    Not a retriever: a dial the sweep can turn, so a test can say which configuration ought to
+    win and check that the runner picked it.
+    """
+
+    def __init__(self, dependencies: ArmDependencies, options: Mapping[str, ProtocolValue]) -> None:
+        self._store = dependencies.event_store
+        offset = options.get("offset", 0)
+        self._offset = offset if isinstance(offset, int) else 0
+        self._events: tuple[NormalizedEvent, ...] = ()
+        self.queries_seen: list[str] = []
+
+    @property
+    def arm_id(self) -> str:
+        return ARM_ID
+
+    def index(self, corpus_slice: CorpusSlice) -> IndexStatistics:
+        self._events = tuple(self._store.read(corpus_slice))
+        return IndexStatistics(document_count=len(self._events), build_seconds=0.0, size_bytes=1)
+
+    def retrieve(self, query: EvaluationQuery, depth: int) -> RetrievalResult:
+        self.queries_seen.append(query.query_id)
+        rotated = self._events[self._offset :] + self._events[: self._offset]
+        return RetrievalResult(
+            query_id=query.query_id,
+            arm_id=ARM_ID,
+            evidence=tuple(
+                RetrievedEvidence(
+                    event_id=event.event_id,
+                    rendered_text=event.message,
+                    score=1.0 / rank,
+                    rank=rank,
+                )
+                for rank, event in enumerate(rotated[:depth], start=1)
+            ),
+            retrieval_latency_ms=1.0,
+            config_hash="test",
+        )
+
+
+class ArmsTheSweepBuilt:
+    """Every arm the sweep constructed, in the order it constructed them."""
+
+    def __init__(self) -> None:
+        self.in_order: list[RotatingArm] = []
+
+    @property
+    def queries_asked_for(self) -> set[str]:
+        return {query_id for arm in self.in_order for query_id in arm.queries_seen}
+
+    @property
+    def last(self) -> RotatingArm:
+        return self.in_order[-1]
+
+
+@pytest.fixture
+def arms_built(empty_arm_registry: None) -> ArmsTheSweepBuilt:  # noqa: ARG001 - clears the registry
+    built = ArmsTheSweepBuilt()
+
+    @register_arm(ARM_ID)
+    def build(dependencies: ArmDependencies, options: Mapping[str, ProtocolValue]) -> RotatingArm:
+        arm = RotatingArm(dependencies, options)
+        built.in_order.append(arm)
+        return arm
+
+    return built
+
+
+# q2 is authored for a larger rung than this plan sweeps: its bedrock was never pinned here.
+MINIMUM_RUNG_BY_QUERY_ID = {"q2": RUNG_SIZE * 10}
+
+
+def queries_of() -> tuple[EvaluationQuery, ...]:
+    return tuple(
+        make_query(
+            f"q{index}",
+            corpus_id=CORPUS_ID,
+            minimum_rung=MINIMUM_RUNG_BY_QUERY_ID.get(f"q{index}", RUNG_SIZE),
+        )
+        for index in range(1, 5)
+    )
+
+
+def split_of(*tuning_query_ids: str) -> QuerySplit:
+    return QuerySplit(
+        seed=1,
+        tuning_share=0.5,
+        roles={
+            query.query_id: (
+                SplitRole.TUNING if query.query_id in tuning_query_ids else SplitRole.REPORTING
+            )
+            for query in queries_of()
+        },
+    )
+
+
+def dependencies_of(
+    composition: Composition, split: QuerySplit, sink: InMemoryResultSink
+) -> SweepDependencies:
+    corpus_slice = CorpusSlice(
+        corpus_id=CORPUS_ID,
+        rung_size=RUNG_SIZE,
+        subsample_seed=1,
+        manifest_hash="abc",
+        event_count=len(EVENTS),
+    )
+    store = InMemoryEventStore()
+    store.write(corpus_slice, EVENTS)
+    protocol: ProtocolConstants = composition.protocol
+    return SweepDependencies(
+        arms=ArmDependencies(
+            protocol=protocol,
+            event_store=store,
+            clock=SystemClock(),
+            new_lexical_index=lambda _options: (_ for _ in ()).throw(
+                InvalidConfigurationError("this arm builds no lexical index")
+            ),
+        ),
+        scorer=RankedListScorer(),
+        sink=sink,
+        split=split,
+        queries=queries_of(),
+        slice_by_rung_size={RUNG_SIZE: corpus_slice},
+        reference_run=composition.reference_run,
+    )
+
+
+def plan_of(*offsets: int) -> SweepPlan:
+    return SweepPlan(
+        corpus_id=CORPUS_ID,
+        rung_sizes=(RUNG_SIZE,),
+        query_classes=(QueryClass.POINT_LOOKUP,),
+        arms=(
+            ArmSweep(
+                arm_id=ARM_ID,
+                options_to_try=tuple({"offset": offset} for offset in offsets),
+            ),
+        ),
+    )
+
+
+def test_selection_is_measured_on_the_tuning_split_and_never_the_other(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink()))
+
+    sweep.select(plan_of(0, 2))
+
+    assert arms_built.queries_asked_for == {"q1"}
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_the_configuration_that_scored_best_on_tuning_is_the_one_chosen(
+    composition: Composition,
+) -> None:
+    # Gold for every query is e3. Offset 2 puts e3 at rank 1 (mrr 1.0); offset 0 leaves it at
+    # rank 3 (mrr 1/3). The runner must choose on mrr, the protocol's POINT_LOOKUP metric.
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink()))
+
+    selection = sweep.select(plan_of(0, 2))
+
+    chosen = selection.for_cell(ARM_ID, RUNG_SIZE, QueryClass.POINT_LOOKUP)
+    assert chosen.options == {"offset": 2}
+    assert chosen.selection_metric == "mrr"
+    assert chosen.selection_score == pytest.approx(1.0)
+    assert chosen.swept_configuration_count == 2
+
+
+def test_reporting_touches_the_reporting_split_and_writes_one_row_for_the_cell(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    sink = InMemoryResultSink()
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), sink))
+    plan = plan_of(0, 2)
+
+    sweep.report(plan, sweep.select(plan))
+
+    assert set(arms_built.last.queries_seen) == {"q3", "q4"}
+    rows = sink.rows_of(f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}")
+    assert len(rows) == 1
+    assert rows[0]["arm_id"] == ARM_ID
+    assert rows[0]["mrr"] == pytest.approx(1.0)
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_an_arm_the_selection_never_closed_is_refused_at_reporting_time(
+    composition: Composition,
+) -> None:
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink()))
+
+    with pytest.raises(SelectionSplitViolationError, match=ARM_ID):
+        sweep.report(plan_of(0, 2), ClosedSelection(corpus_id=CORPUS_ID, chosen=()))
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_selection_naming_two_configurations_for_one_cell_is_refused(
+    composition: Composition,
+) -> None:
+    # Protocol `sweep.reported_configurations_per_arm_per_cell`: one per arm per cell is what
+    # keeps the Holm-Bonferroni correction honest about how many chances an arm had.
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink()))
+    selection = sweep.select(plan_of(0, 2))
+
+    with pytest.raises(InvalidConfigurationError, match="twice"):
+        ClosedSelection(corpus_id=CORPUS_ID, chosen=selection.chosen + selection.chosen)
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_gold_is_computed_once_per_cell_however_many_configurations_are_swept(
+    composition: Composition,
+) -> None:
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink()))
+
+    sweep.select(plan_of(0, 1, 2, 3))
+
+    assert sweep.gold_build_count == 1
+
+
+def test_a_query_authored_for_a_larger_rung_is_not_measured_at_a_smaller_one(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    # q2's bedrock was pinned at a rung ten times this one, so its gold here would come back
+    # empty. The scorer reads an empty gold set as a null query and drops it from every
+    # recall-shaped metric, which would quietly shrink the cell and pollute null_score_margin
+    # with a query that is not a designed null query at all.
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink()))
+
+    sweep.select(plan_of(0, 2))
+
+    assert "q2" not in arms_built.queries_asked_for
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_cell_whose_every_query_is_authored_above_its_rung_says_so(
+    composition: Composition,
+) -> None:
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q2"), InMemoryResultSink()))
+
+    with pytest.raises(InvalidConfigurationError, match="minimum rung"):
+        sweep.select(plan_of(0))
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_query_the_split_never_assigned_is_refused_before_anything_is_measured(
+    composition: Composition,
+) -> None:
+    dependencies = dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink())
+    unassigned = make_query("q9", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE)
+    sweep = RetrievalSweep(replace(dependencies, queries=(*dependencies.queries, unassigned)))
+
+    with pytest.raises(InvalidConfigurationError, match="q9"):
+        sweep.select(plan_of(0))

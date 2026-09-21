@@ -12,7 +12,7 @@ do measure is `null_score_margin`, which is what an abstention threshold is cali
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.gold import GoldSet
@@ -26,6 +26,7 @@ from bakeoff.domain.metrics import (
 )
 from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.retrieval import RetrievalResult
+from bakeoff.domain.statistics import mean, percentile_by_nearest_rank
 
 P50 = 0.50
 P95 = 0.95
@@ -47,16 +48,17 @@ class RankedListScorer:
             for result in results
             if not request.is_null_query(result.query_id)
         ]
+        latencies_ms = [result.retrieval_latency_ms for result in results]
         return RetrievalMetrics(
             query_class=request.query_class,
             recall_at_k={
-                depth: _mean(_recall(result, gold, depth) for result, gold in answerable)
+                depth: mean(_recall(result, gold, depth) for result, gold in answerable)
                 for depth in request.recall_depths
             },
             per_class=_per_class_metrics(answerable, request),
             null_score_margin=_null_score_margin(results, request),
-            p50_latency_ms=_percentile([result.retrieval_latency_ms for result in results], P50),
-            p95_latency_ms=_percentile([result.retrieval_latency_ms for result in results], P95),
+            p50_latency_ms=percentile_by_nearest_rank(latencies_ms, P50),
+            p95_latency_ms=percentile_by_nearest_rank(latencies_ms, P95),
             index_build_seconds=request.index_statistics.build_seconds,
             index_size_bytes=request.index_statistics.size_bytes,
         )
@@ -69,26 +71,26 @@ def _per_class_metrics(answerable: ScoredQueries, request: ScoringRequest) -> Cl
     if request.query_class is QueryClass.POINT_LOOKUP:
         return PointLookupRetrievalMetrics(
             hit_at_k={
-                depth: _mean(_hit(result, gold, depth) for result, gold in answerable)
+                depth: mean(_hit(result, gold, depth) for result, gold in answerable)
                 for depth in request.hit_depths
             },
-            mrr=_mean(_reciprocal_rank(result, gold) for result, gold in answerable),
+            mrr=mean(_reciprocal_rank(result, gold) for result, gold in answerable),
         )
     if request.query_class is QueryClass.PRECEDENT:
         depth = request.precedent_depth
         return PrecedentRetrievalMetrics(
-            ndcg_at_10=_mean(_ndcg(result, gold, depth) for result, gold in answerable),
-            incident_recall_at_10=_mean(
+            ndcg_at_10=mean(_ndcg(result, gold, depth) for result, gold in answerable),
+            incident_recall_at_10=mean(
                 _group_recall(result, gold, depth) for result, gold in answerable
             ),
         )
     return ChainRetrievalMetrics(
         step_recall_at_k={
-            depth: _mean(_group_recall(result, gold, depth) for result, gold in answerable)
+            depth: mean(_group_recall(result, gold, depth) for result, gold in answerable)
             for depth in request.recall_depths
         },
         all_steps_found_at_k={
-            depth: _mean(
+            depth: mean(
                 float(_group_recall(result, gold, depth) == 1.0) for result, gold in answerable
             )
             for depth in request.recall_depths
@@ -153,22 +155,8 @@ def _null_score_margin(results: Sequence[RetrievalResult], request: ScoringReque
     ]
     if not null_tops or not answerable_tops:
         return 0.0
-    return _mean(answerable_tops) - _mean(null_tops)
+    return mean(answerable_tops) - mean(null_tops)
 
 
 def _top_score(result: RetrievalResult) -> float:
     return result.evidence[0].score if result.evidence else 0.0
-
-
-def _percentile(values: Sequence[float], share: float) -> float:
-    """Nearest rank, so every reported latency is one that was actually measured."""
-    if not values:
-        return 0.0
-    in_order = sorted(values)
-    position = max(1, math.ceil(share * len(in_order)))
-    return in_order[position - 1]
-
-
-def _mean(values: Iterable[float]) -> float:
-    measured = list(values)
-    return sum(measured) / len(measured) if measured else 0.0

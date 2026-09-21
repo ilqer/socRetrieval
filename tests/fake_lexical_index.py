@@ -7,13 +7,15 @@ belongs against the real index instead.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
+from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.retrieval import IndexedDocument, IndexStatistics, ScoredDocument
 
 
 class FakeLexicalIndex:
-    def __init__(self) -> None:
+    def __init__(self, _options: Mapping[str, ProtocolValue] | None = None) -> None:
+        """Takes the arm's options and ignores them: none of them change what this one does."""
         self._documents: tuple[IndexedDocument, ...] = ()
 
     def build(self, documents: Sequence[IndexedDocument]) -> IndexStatistics:

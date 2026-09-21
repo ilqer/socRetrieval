@@ -88,6 +88,21 @@ NORMALISED_FIELD_NAMES: Final[tuple[str, ...]] = _queryable_field_names()
 """The one field list. The normalizer, the predicate evaluator, the text renderer, the event store
 schema and the single-field shortcut classifier all read it from here rather than restating it."""
 
+ENTITY_FIELD_NAMES: Final = frozenset(field.name for field in fields(EventEntities))
+
+
+def field_value_of(event: NormalizedEvent, field_name: str) -> str:
+    """One normalised field, as text. The one reader, for the same reason as the one field list.
+
+    An absent value is the empty string, which is how the store and the entity fields already
+    spell it, so a missing template identifier equals "" and differs from everything else.
+    """
+    if field_name == TIMESTAMP_FIELD_NAME:
+        return event.timestamp_utc.isoformat()
+    if field_name in ENTITY_FIELD_NAMES:
+        return str(getattr(event.entities, field_name))
+    return str(getattr(event, field_name) or "")
+
 
 @dataclass(frozen=True, slots=True)
 class CorpusSlice:

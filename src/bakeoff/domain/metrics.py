@@ -136,6 +136,15 @@ class ScoringRequest:
             precedent_depth=ndcg_depths[0],
         )
 
+    @property
+    def deepest_metric_depth(self) -> int:
+        """How deep a ranked list has to be for every metric in this request to be computable.
+
+        The retriever is asked for exactly this many results: shorter and a metric is silently
+        measured against a list that was cut before it, longer and the extra work changes nothing.
+        """
+        return max((*self.recall_depths, *self.hit_depths, self.precedent_depth))
+
     def gold_for(self, query_id: str) -> GoldSet:
         return self.gold_by_query_id.get(query_id, GoldSet(()))
 

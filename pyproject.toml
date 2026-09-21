@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Retrieval architecture bake-off for SOC log triage"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "bm25s>=0.2.13",
     "drain3>=0.9.11",
     "duckdb>=1.5.5",
     "numpy>=2.1",
@@ -54,6 +55,7 @@ select = [
 "src/bakeoff/entrypoints/cli.py" = ["T20"]
 "src/bakeoff/entrypoints/corpus_commands.py" = ["T20"]
 "src/bakeoff/entrypoints/gold_commands.py" = ["T20"]
+"src/bakeoff/entrypoints/sweep_commands.py" = ["T20"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -66,7 +68,7 @@ disallow_any_explicit = false
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["drain3", "drain3.*", "pyarrow", "pyarrow.*"]
+module = ["bm25s", "bm25s.*", "drain3", "drain3.*", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

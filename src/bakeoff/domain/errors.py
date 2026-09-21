@@ -84,3 +84,7 @@ class SplitAlreadyDrawnError(BakeoffError):
 
 class MalformedSplitFileError(BakeoffError):
     """A split file does not match the versioned split schema."""
+
+
+class MalformedSweepPlanError(BakeoffError):
+    """A sweep plan file does not match the plan schema; it is refused, not partly run."""

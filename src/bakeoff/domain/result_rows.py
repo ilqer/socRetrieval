@@ -42,11 +42,12 @@ def retrieval_result_row(
 
 
 def results_table_name(run_configuration: RunConfiguration) -> str:
-    """One table per corpus x class x rung (protocol `reporting`), named for the cell it holds."""
-    return (
-        f"{run_configuration.corpus_id}__{run_configuration.query_class.value}"
-        f"__{run_configuration.rung_size}"
-    )
+    """One table per cell (protocol `reporting`), named for the cell it holds.
+
+    Derived from `cell_id` rather than spelling the coordinates a second time: two copies of what
+    a cell is drift the day one of them gains a coordinate.
+    """
+    return run_configuration.cell_id.replace("/", "__")
 
 
 def _per_class_columns(metrics: RetrievalMetrics) -> Mapping[str, ResultCell]:

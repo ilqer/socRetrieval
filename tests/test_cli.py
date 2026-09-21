@@ -38,7 +38,18 @@ def test_no_corpus_digest_is_pinned_before_anything_is_fetched(
     assert summary["corpora_with_pinned_digest"] == 0
 
 
-def test_the_arm_listing_is_honest_while_empty(capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_arm_listing_names_what_is_actually_registered(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["arms", "list", "--json"]) == 0
+
+    assert "a1_bm25" in json.loads(capsys.readouterr().out)["registered_arms"]
+
+
+@pytest.mark.usefixtures("empty_arm_registry")
+def test_the_arm_listing_is_honest_when_nothing_is_registered(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     assert main(["arms", "list"]) == 0
     assert "no arms registered yet" in capsys.readouterr().out
 
