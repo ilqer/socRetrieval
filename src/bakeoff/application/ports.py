@@ -116,6 +116,26 @@ class Reranker(Protocol):
     ) -> tuple[ScoredDocument, ...]: ...
 
 
+class TokenCounter(Protocol):
+    """How much of a model's context window a text consumes, which only its own tokeniser knows.
+
+    Created with A0, where the second implementation makes the axis real (ARCHITECTURE 6.1): the
+    generator's own tokeniser on the box, and a deterministic fake in the suite. Nothing here
+    estimates. A0's eligibility is a token count compared against a window, so a count from the
+    wrong tokeniser — or from characters divided by four — is a number that was never measured,
+    and the arm would report having run long context on a rung that never fit.
+
+    Not `lexical_tokenising`, which cuts documents into the terms BM25 indexes. A term is a
+    retrieval unit and a token is a unit of context; the two are counted for different reasons and
+    never interchangeable.
+    """
+
+    @property
+    def model_id(self) -> str: ...
+
+    def count(self, text: str) -> int: ...
+
+
 class Retriever(Protocol):
     """The benchmark itself: seven arms and the controls that produce a ranked list."""
 

@@ -87,6 +87,9 @@ classical = [
 dense = [
     { name = "sentence-transformers" },
 ]
+longcontext = [
+    { name = "transformers" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -106,8 +109,9 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=25.0.1" },
     { name = "scikit-learn", marker = "extra == 'classical'", specifier = ">=1.5" },
     { name = "sentence-transformers", marker = "extra == 'dense'", specifier = ">=3.0" },
+    { name = "transformers", marker = "extra == 'longcontext'", specifier = ">=4.44" },
 ]
-provides-extras = ["dense", "classical"]
+provides-extras = ["dense", "classical", "longcontext"]
 
 [package.metadata.requires-dev]
 dev = [
