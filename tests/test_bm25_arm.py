@@ -15,6 +15,7 @@ import pytest
 from bakeoff.adapters.bm25_arm import ARM_ID, Bm25Arm
 from bakeoff.adapters.bm25s_lexical_index import Bm25sLexicalIndex, Bm25sOptions
 from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
+from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, build_arm, is_registered
 from bakeoff.application.ports import LexicalIndex
@@ -24,6 +25,8 @@ from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
 from event_builders import make_event
+from fake_embedding_model import FakeEmbeddingModel
+from fake_reranker import FakeReranker
 from query_builders import make_query
 
 EVENTS = (
@@ -49,6 +52,9 @@ def dependencies_of(protocol: ProtocolConstants) -> ArmDependencies:
         event_store=store,
         clock=SystemClock(),
         new_lexical_index=new_lexical_index,
+        new_vector_index=lambda _options: NumpyVectorIndex(),
+        new_embedding_model=FakeEmbeddingModel,
+        new_reranker=FakeReranker,
     )
 
 

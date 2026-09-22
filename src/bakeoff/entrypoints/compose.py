@@ -26,10 +26,27 @@ from bakeoff.adapters.drain3_template_miner import Drain3Options, Drain3Template
 from bakeoff.adapters.environment import hardware_profile, short_file_digest
 from bakeoff.adapters.fixture_corpus_loader import FixtureCorpusLoader
 from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
+from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.protocol_file import load_protocol_constants
+from bakeoff.adapters.sentence_transformers_models import (
+    CrossEncoderReranker,
+    SentenceTransformerEmbeddingModel,
+)
+from bakeoff.adapters.sklearn_classifier import RandomForestClassifier
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies
-from bakeoff.application.ports import Clock, CorpusLoader, EventStore, LexicalIndex, TemplateMiner
+from bakeoff.application.control_registry import ControlDependencies
+from bakeoff.application.ports import (
+    Classifier,
+    Clock,
+    CorpusLoader,
+    EmbeddingModel,
+    EventStore,
+    LexicalIndex,
+    Reranker,
+    TemplateMiner,
+    VectorIndex,
+)
 from bakeoff.domain.errors import CorpusNotAvailableError, InvalidConfigurationError
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import QueryClass
@@ -57,7 +74,12 @@ class Composition:
 def register_every_arm() -> None:
     """Imports each arm so its `@register_arm` runs. One line per arm, and nothing else
     anywhere refers to an arm by name (ARCHITECTURE section 6.4)."""
-    from bakeoff.adapters import bm25_arm, shortcut_arms  # noqa: F401, PLC0415
+    from bakeoff.adapters import (  # noqa: F401, PLC0415
+        bm25_arm,
+        dense_arm,
+        hybrid_arms,
+        shortcut_arms,
+    )
 
 
 def compose(config_directory: Path | None = None) -> Composition:
@@ -131,12 +153,65 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
             Bm25sOptions.from_arm_options(composition.protocol, options), composition.clock
         )
 
+    def new_vector_index(_options: Mapping[str, ProtocolValue]) -> VectorIndex:
+        """Exact and flat, so nothing here is configurable: `dense.search_type` is frozen."""
+        return NumpyVectorIndex()
+
+    def new_embedding_model(options: Mapping[str, ProtocolValue]) -> EmbeddingModel:
+        protocol = composition.protocol
+        chosen = options.get("embedding_model") or protocol.require_text("dense.embedding_model")
+        return SentenceTransformerEmbeddingModel(
+            model_id=str(chosen),
+            dimensions=protocol.require_integer("dense.vector_dimensions"),
+        )
+
+    def new_reranker(options: Mapping[str, ProtocolValue]) -> Reranker:
+        protocol = composition.protocol
+        return CrossEncoderReranker(
+            model_id=str(options.get("rerank_model", protocol.require_text("rerank.model")))
+        )
+
     return ArmDependencies(
         protocol=composition.protocol,
         event_store=event_store,
         clock=composition.clock,
         new_lexical_index=new_lexical_index,
+        new_vector_index=new_vector_index,
+        new_embedding_model=new_embedding_model,
+        new_reranker=new_reranker,
     )
+
+
+def control_dependencies(
+    composition: Composition, event_store: EventStore
+) -> ControlDependencies:
+    """The mirror of `arm_dependencies`, for the two controls that reach a verdict directly."""
+
+    def new_classifier(options: Mapping[str, ProtocolValue]) -> Classifier:
+        protocol = composition.protocol
+        settings = protocol.require_mapping("controls.c1_classical")
+        return RandomForestClassifier(
+            tree_count=_number(options, "tree_count") or _number(settings, "tree_count"),
+            max_features=str(options.get("max_features") or settings["max_features"]),
+            random_seed=protocol.require_integer("corpus.subsample_seed"),
+        )
+
+    return ControlDependencies(
+        protocol=composition.protocol,
+        event_store=event_store,
+        clock=composition.clock,
+        new_classifier=new_classifier,
+    )
+
+
+def _number(settings: Mapping[str, ProtocolValue], name: str) -> int:
+    """Zero when the mapping does not name it, so a caller can fall through to the protocol."""
+    value = settings.get(name)
+    if value is None:
+        return 0
+    if isinstance(value, tuple | Mapping | str):
+        raise InvalidConfigurationError(f"{name} is not a number")
+    return int(value)
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,7 +12,7 @@ which is exactly the confound the ladder exists to measure.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Final
@@ -109,6 +109,59 @@ class RenderedDocument:
 
     def as_indexed_document(self) -> IndexedDocument:
         return IndexedDocument(document_id=self.document_id, text=self.text)
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedRung:
+    """A rung rendered once, in the three shapes every index-building arm needs it in.
+
+    A1 through A4 differ in what they index, never in what they index *over*: the same chunks,
+    the same rendering, the same expansion back to events. Holding that here keeps the difference
+    between two arms to the index each one builds, which is what makes their comparison a
+    measurement rather than a diff of two programs.
+    """
+
+    documents: tuple[RenderedDocument, ...]
+    event_ids_by_document: Mapping[str, tuple[str, ...]]
+    rendered_text_by_event_id: Mapping[str, str]
+
+    @classmethod
+    def of(
+        cls,
+        events: Sequence[NormalizedEvent],
+        profile: RenderProfile,
+        chunking: ChunkingOptions,
+    ) -> RenderedRung:
+        documents = render_documents(events, profile, chunking)
+        return cls(
+            documents=documents,
+            event_ids_by_document={
+                document.document_id: document.event_ids for document in documents
+            },
+            # Kept per event, not per document: the evidence block cites events, and a chunk
+            # covering forty of them would hand the generator the same forty lines forty times.
+            rendered_text_by_event_id={
+                event.event_id: render_event(event, profile) for event in events
+            },
+        )
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.documents
+
+    @property
+    def texts(self) -> list[str]:
+        return [document.text for document in self.documents]
+
+    @property
+    def document_ids(self) -> list[str]:
+        return [document.document_id for document in self.documents]
+
+    def indexed_documents(self) -> list[IndexedDocument]:
+        return [document.as_indexed_document() for document in self.documents]
+
+    def text_of(self, event_id: str) -> str:
+        return self.rendered_text_by_event_id.get(event_id, "")
 
 
 def render_documents(

@@ -17,12 +17,18 @@ import pyarrow as pa
 
 from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWrittenError
 from bakeoff.domain.metrics import RetrievalMetrics, VerdictMetrics
-from bakeoff.domain.result_rows import ResultCell, results_table_name, retrieval_result_row
+from bakeoff.domain.result_rows import (
+    ResultCell,
+    results_table_name,
+    retrieval_result_row,
+    verdict_result_row,
+)
 from bakeoff.domain.run_configuration import RunConfiguration
 from bakeoff.domain.run_manifest import RunManifest
 
 MANIFEST_NAME = "manifest.json"
 RETRIEVAL_DIRECTORY = "retrieval"
+VERDICT_DIRECTORY = "verdict"
 
 
 class ParquetResultSink:
@@ -32,6 +38,7 @@ class ParquetResultSink:
         self._destination = runs_root / manifest.run_id
         self._manifest = manifest
         self._rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
+        self._verdict_rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
 
     def record_retrieval(
         self, run_configuration: RunConfiguration, metrics: RetrievalMetrics
@@ -41,9 +48,9 @@ class ParquetResultSink:
         self._rows_by_table.setdefault(table, []).append(row)
 
     def record_verdict(self, run_configuration: RunConfiguration, metrics: VerdictMetrics) -> None:
-        raise NotImplementedError(
-            "mode E has no results table until the generators exist in phase 6"
-        )
+        table = results_table_name(run_configuration)
+        row = dict(verdict_result_row(run_configuration, metrics))
+        self._verdict_rows_by_table.setdefault(table, []).append(row)
 
     def commit(self) -> None:
         """Writes the manifest and every table into a temporary directory, then renames it.
@@ -59,13 +66,23 @@ class ParquetResultSink:
             _clear(staged)
             staged.mkdir(parents=True)
             _write_manifest(staged / MANIFEST_NAME, self._manifest)
-            tables = staged / RETRIEVAL_DIRECTORY
-            tables.mkdir()
-            for table, rows in sorted(self._rows_by_table.items()):
-                _write_parquet(rows, tables / f"{table}.parquet")
+            _write_tables(staged / RETRIEVAL_DIRECTORY, self._rows_by_table)
+            _write_tables(staged / VERDICT_DIRECTORY, self._verdict_rows_by_table)
             staged.replace(self._destination)
         finally:
             _clear(staged)
+
+
+def _write_tables(
+    directory: Path, rows_by_table: dict[str, list[dict[str, ResultCell]]]
+) -> None:
+    """A mode that recorded nothing leaves no directory: an empty one reads as a sweep that ran
+    and measured zero, rather than one that never ran that mode at all."""
+    if not rows_by_table:
+        return
+    directory.mkdir()
+    for table, rows in sorted(rows_by_table.items()):
+        _write_parquet(rows, directory / f"{table}.parquet")
 
 
 def _write_manifest(destination: Path, manifest: RunManifest) -> None:

@@ -20,11 +20,13 @@ from bakeoff.adapters.shortcut_arms import (
 )
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, is_registered
-from bakeoff.application.ports import LexicalIndex
+from bakeoff.application.ports import LexicalIndex, VectorIndex
 from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
 from event_builders import make_event
+from fake_embedding_model import FakeEmbeddingModel
+from fake_reranker import FakeReranker
 from query_builders import make_query
 
 # e3 is the anchor. e2 and e4 sit a minute either side of it; e1 and e5 are five minutes out.
@@ -45,6 +47,10 @@ def no_index(_options: Mapping[str, ProtocolValue]) -> LexicalIndex:
     raise AssertionError("a shortcut baseline builds no index; that is the whole point of it")
 
 
+def no_vector_index(_options: Mapping[str, ProtocolValue]) -> VectorIndex:
+    raise AssertionError("a shortcut baseline builds no index; that is the whole point of it")
+
+
 def dependencies_of(protocol: ProtocolConstants) -> ArmDependencies:
     store = InMemoryEventStore()
     store.write(SLICE, EVENTS)
@@ -53,6 +59,9 @@ def dependencies_of(protocol: ProtocolConstants) -> ArmDependencies:
         event_store=store,
         clock=SystemClock(),
         new_lexical_index=no_index,
+        new_vector_index=no_vector_index,
+        new_embedding_model=FakeEmbeddingModel,
+        new_reranker=FakeReranker,
     )
 
 
