@@ -32,7 +32,7 @@ MANIFEST = RunManifest(
     lockfile_hash="789abc",
     hardware_profile="test",
     started_at_utc=datetime(2026, 3, 1, 9, 0, tzinfo=UTC),
-    swept_configuration_count=12,
+    swept_configuration_count_by_arm_id={"a1_bm25": 5120, "a2_dense": 12},
 )
 
 
@@ -130,7 +130,9 @@ def test_the_parquet_run_holds_its_manifest_and_one_file_per_cell(tmp_path: Path
     manifest = json.loads((run / MANIFEST_NAME).read_text())
     assert manifest["config_hash"] == "abc123"
     assert manifest["started_at_utc"] == "2026-03-01T09:00:00+00:00"
-    assert manifest["swept_configuration_count"] == 12
+    # An arm that tried 5,120 configurations had more chances to look good than one that tried
+    # twelve. The asymmetry is legitimate; burying it in a build phase is not.
+    assert manifest["swept_configuration_count_by_arm_id"] == {"a1_bm25": 5120, "a2_dense": 12}
     assert sorted(path.name for path in (run / RETRIEVAL_DIRECTORY).iterdir()) == [
         "fixture__POINT_LOOKUP__1000.parquet",
         "fixture__POINT_LOOKUP__10000.parquet",
@@ -197,4 +199,20 @@ def test_a_run_without_a_zone_on_its_start_time_is_refused() -> None:
             lockfile_hash="789",
             hardware_profile="test",
             started_at_utc=datetime(2026, 3, 1, 9, 0),  # noqa: DTZ001
+            swept_configuration_count_by_arm_id={"a1_bm25": 1},
+        )
+
+
+def test_an_arm_that_swept_nothing_could_not_have_reported_a_configuration() -> None:
+    with pytest.raises(InvalidConfigurationError, match="a1_bm25"):
+        RunManifest(
+            run_id="run-0003",
+            config_hash="abc",
+            protocol_version="1.0.0",
+            corpus_manifest_hash="def",
+            code_revision="0.1.0",
+            lockfile_hash="789",
+            hardware_profile="test",
+            started_at_utc=datetime(2026, 3, 1, 9, 0, tzinfo=UTC),
+            swept_configuration_count_by_arm_id={"a1_bm25": 0},
         )

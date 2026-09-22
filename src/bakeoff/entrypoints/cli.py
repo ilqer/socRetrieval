@@ -12,6 +12,7 @@ from bakeoff.domain.protocol import ParameterStatus
 from bakeoff.entrypoints.compose import CONFIG_DIRECTORY_VARIABLE, Composition, compose
 from bakeoff.entrypoints.corpus_commands import register_corpus_commands
 from bakeoff.entrypoints.gold_commands import register_gold_commands
+from bakeoff.entrypoints.sweep_commands import register_sweep_commands
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -48,6 +49,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     register_corpus_commands(subcommands)
     register_gold_commands(subcommands)
+    register_sweep_commands(subcommands)
 
     return parser
 
@@ -68,7 +70,7 @@ def _show_configuration(composition: Composition, arguments: argparse.Namespace)
         "corpora_with_pinned_digest": sum(
             1 for corpus in composition.corpora if corpus.is_digest_pinned
         ),
-        "reference_cell": run.cell_id,
+        "reference_cell": run.arm_cell_id,
         "config_hash": run.config_hash,
         "is_fully_resolved": run.is_fully_resolved,
         "unresolved_fields": list(run.unresolved_field_names),
@@ -91,7 +93,7 @@ def _show_configuration(composition: Composition, arguments: argparse.Namespace)
         f"{summary['corpora_with_pinned_digest']} with a pinned digest"
     )
     print("reference run configuration")
-    print(f"  cell         {run.cell_id}")
+    print(f"  cell         {run.arm_cell_id}")
     print(f"  config hash  {run.config_hash}")
     if not run.is_fully_resolved:
         print(f"  unresolved   {', '.join(run.unresolved_field_names)}")

@@ -570,6 +570,11 @@ value = 10000
 status = "frozen"
 source = "§4.6 · 95% CI, resampled by seed cluster"
 
+[significance.bootstrap_seed]
+value = 20260921
+status = "frozen"
+source = "Project decision 2026-09-21 · the resampling is seeded and the seed is written down, because an interval nobody can recompute is not a result. Drawn per comparison from this seed with the metric and the two arm identifiers, so one arm pair's draw does not move when another pair is added"
+
 [significance.resample_unit]
 value = "seed_cluster"
 status = "frozen"

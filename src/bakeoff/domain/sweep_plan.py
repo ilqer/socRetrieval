@@ -1,0 +1,130 @@
+"""What a sweep will try, and what it settled on (ARCHITECTURE.md section 16.1).
+
+Sweep **extent** is each arm's own decision, taken in the phase that builds it, once that arm's
+costs are measured rather than estimated. A lexical sweep of several thousand configurations and
+a dense sweep of a dozen are both legitimate.
+
+What is not the arm's decision is how its configuration is **chosen**, and that is what these
+types hold: selection happens on the tuning split, one configuration per arm per cell reaches the
+results table, and the extent an arm swept is recorded rather than assumed. Without the last two,
+an arm that tried 5,120 configurations has thousands more chances to look good than one that
+tried twelve, and the multiplicity correction never sees it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.protocol import ProtocolValue
+from bakeoff.domain.queries import QueryClass
+
+
+@dataclass(frozen=True, slots=True)
+class ArmSweep:
+    """One arm and the configurations its own phase decided to try."""
+
+    arm_id: str
+    options_to_try: tuple[Mapping[str, ProtocolValue], ...]
+
+    def __post_init__(self) -> None:
+        if not self.arm_id.strip():
+            raise InvalidConfigurationError("an arm sweep needs an arm identifier")
+        if not self.options_to_try:
+            raise InvalidConfigurationError(
+                f"{self.arm_id} sweeps nothing; an arm with no options still tries one "
+                "configuration, written as an empty option set"
+            )
+
+    @property
+    def swept_configuration_count(self) -> int:
+        return len(self.options_to_try)
+
+
+@dataclass(frozen=True, slots=True)
+class SweepPlan:
+    """Every cell a sweep will visit, and every arm it will measure in each one."""
+
+    corpus_id: str
+    rung_sizes: tuple[int, ...]
+    query_classes: tuple[QueryClass, ...]
+    arms: tuple[ArmSweep, ...]
+
+    def __post_init__(self) -> None:
+        if not self.rung_sizes or not self.query_classes or not self.arms:
+            raise InvalidConfigurationError(
+                f"{self.corpus_id}: a sweep needs at least one rung, one class and one arm"
+            )
+        arm_ids = [arm.arm_id for arm in self.arms]
+        if len(set(arm_ids)) != len(arm_ids):
+            raise InvalidConfigurationError(f"an arm is planned twice: {sorted(arm_ids)}")
+
+    @property
+    def cells(self) -> tuple[tuple[int, QueryClass], ...]:
+        return tuple(
+            (rung_size, query_class)
+            for rung_size in self.rung_sizes
+            for query_class in self.query_classes
+        )
+
+    @property
+    def swept_configuration_count_by_arm_id(self) -> Mapping[str, int]:
+        """What the run manifest records, so an asymmetry between arms stays visible."""
+        return {arm.arm_id: arm.swept_configuration_count for arm in self.arms}
+
+
+@dataclass(frozen=True, slots=True)
+class SelectedConfiguration:
+    """The one configuration an arm reports in one cell, and the score that chose it."""
+
+    arm_id: str
+    rung_size: int
+    query_class: QueryClass
+    options: Mapping[str, ProtocolValue]
+    selection_metric: str
+    selection_score: float
+    swept_configuration_count: int
+
+    @property
+    def cell(self) -> tuple[str, int, QueryClass]:
+        return (self.arm_id, self.rung_size, self.query_class)
+
+
+@dataclass(frozen=True, slots=True)
+class ClosedSelection:
+    """Selection, finished. The reporting split is not read until one of these exists.
+
+    Closing it is a step rather than a state because the protocol treats it as one: the reporting
+    split is touched once, by the winner, after selection is closed
+    (`sweep.reporting_split_used_for_selection`).
+    """
+
+    corpus_id: str
+    chosen: tuple[SelectedConfiguration, ...]
+
+    def __post_init__(self) -> None:
+        seen: set[tuple[str, int, QueryClass]] = set()
+        for configuration in self.chosen:
+            if configuration.cell in seen:
+                raise InvalidConfigurationError(
+                    f"{configuration.arm_id} reports twice in "
+                    f"{configuration.rung_size}/{configuration.query_class.value}; the protocol "
+                    "reports one configuration per arm per cell"
+                )
+            seen.add(configuration.cell)
+
+    def for_cell(
+        self, arm_id: str, rung_size: int, query_class: QueryClass
+    ) -> SelectedConfiguration:
+        for configuration in self.chosen:
+            if configuration.cell == (arm_id, rung_size, query_class):
+                return configuration
+        raise InvalidConfigurationError(
+            f"selection closed without {arm_id} in {rung_size}/{query_class.value}"
+        )
+
+    def covers(self, arm_id: str, rung_size: int, query_class: QueryClass) -> bool:
+        return any(
+            configuration.cell == (arm_id, rung_size, query_class) for configuration in self.chosen
+        )

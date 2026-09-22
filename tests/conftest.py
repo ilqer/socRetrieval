@@ -7,7 +7,7 @@ import pytest
 
 from bakeoff.application import arm_registry
 from bakeoff.domain.protocol import ProtocolConstants
-from bakeoff.entrypoints.compose import Composition, compose
+from bakeoff.entrypoints.compose import Composition, compose, register_every_arm
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures"
@@ -35,5 +35,11 @@ def protocol(composition: Composition) -> ProtocolConstants:
 
 @pytest.fixture
 def empty_arm_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A registry holding nothing, whatever ran before this test.
+
+    Every arm module is imported first. Clearing a registry that a later import would refill makes
+    the emptiness depend on test order, which is how this fixture becomes intermittent.
+    """
+    register_every_arm()
     monkeypatch.setattr(arm_registry, "_ARM_FACTORIES", {})
     yield

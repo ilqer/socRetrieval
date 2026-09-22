@@ -63,6 +63,9 @@ def test_the_reference_run_reports_what_later_phases_must_fill(composition: Comp
     assert "corpus_record_id" not in run.unresolved_field_names
 
 
-def test_the_cell_identifier_names_the_four_coordinates(composition: Composition) -> None:
+def test_the_cell_is_the_corpus_class_and_rung_the_arms_are_compared_in(
+    composition: Composition,
+) -> None:
     run = composition.reference_run
-    assert run.cell_id == f"{run.corpus_id}/{run.query_class.value}/{run.rung_size}/{run.arm_id}"
+    assert run.cell_id == f"{run.corpus_id}/{run.query_class.value}/{run.rung_size}"
+    assert run.arm_cell_id == f"{run.cell_id}/{run.arm_id}"

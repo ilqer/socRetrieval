@@ -88,13 +88,13 @@ def test_an_arm_is_handed_what_it_needs_to_run(dependencies: ArmDependencies) ->
 
     assert seen[0].event_store is dependencies.event_store
     assert seen[0].protocol is dependencies.protocol
-    assert isinstance(seen[0].new_lexical_index(), FakeLexicalIndex)
+    assert isinstance(seen[0].new_lexical_index({}), FakeLexicalIndex)
 
 
 @pytest.mark.usefixtures("empty_arm_registry")
 def test_each_arm_gets_its_own_index(dependencies: ArmDependencies) -> None:
     """One instance shared across rungs would carry the previous rung's documents into the next."""
-    assert dependencies.new_lexical_index() is not dependencies.new_lexical_index()
+    assert dependencies.new_lexical_index({}) is not dependencies.new_lexical_index({})
 
 
 @pytest.mark.usefixtures("empty_arm_registry")

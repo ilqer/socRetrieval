@@ -21,9 +21,8 @@ from bakeoff.domain.chunking import ChunkingOptions, split_into_chunks
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.events import (
     NORMALISED_FIELD_NAMES,
-    TIMESTAMP_FIELD_NAME,
-    EventEntities,
     NormalizedEvent,
+    field_value_of,
 )
 from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.retrieval import IndexedDocument
@@ -37,11 +36,6 @@ RENDERED_FIELD_NAMES: Final[tuple[str, ...]] = tuple(
 )
 """Derived from the one field list, so a renamed field cannot make the renderer and the store
 disagree about what a document holds."""
-
-_ENTITY_FIELD_NAMES: Final = frozenset(
-    field
-    for field in EventEntities.__dataclass_fields__  # noqa: SLF001
-)
 
 
 class FieldStyle(Enum):
@@ -147,16 +141,8 @@ def _render_field_block(event: NormalizedEvent) -> str:
     that says only that the field exists, in every document that lacks it.
     """
     return " ".join(
-        f"{name}={value}" for name in RENDERED_FIELD_NAMES if (value := _value_of(event, name))
+        f"{name}={value}" for name in RENDERED_FIELD_NAMES if (value := field_value_of(event, name))
     )
-
-
-def _value_of(event: NormalizedEvent, field_name: str) -> str:
-    if field_name == TIMESTAMP_FIELD_NAME:
-        return event.timestamp_utc.isoformat()
-    if field_name in _ENTITY_FIELD_NAMES:
-        return str(getattr(event.entities, field_name))
-    return str(getattr(event, field_name) or "")
 
 
 def _render_text(event: NormalizedEvent, use: TemplateUse) -> str:

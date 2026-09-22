@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from bakeoff.domain.events import NormalizedEvent
+from bakeoff.domain.events import NormalizedEvent, field_value_of
 from bakeoff.domain.instants import parse_zoned_instant
 from bakeoff.domain.queries import (
     ComparisonOperator,
@@ -35,9 +35,7 @@ def select_matching_events(
 def _condition_holds(condition: PredicateCondition, event: NormalizedEvent) -> bool:
     if condition.is_on_timestamp:
         return _timestamp_condition_holds(condition, event)
-    # An absent value is the empty string, which is how the store and the entity fields already
-    # spell it, so a missing template identifier is equal to "" and unequal to everything else.
-    value = _field_text(event, condition.field_name)
+    value = field_value_of(event, condition.field_name)
     match condition.operator:
         case ComparisonOperator.EQUALS:
             return value == condition.values[0]
@@ -65,10 +63,3 @@ def _timestamp_condition_holds(condition: PredicateCondition, event: NormalizedE
             return bounds[0] <= instant <= bounds[1]
         case ComparisonOperator.CONTAINS:
             raise AssertionError("contains on a timestamp is refused when the condition is built")
-
-
-def _field_text(event: NormalizedEvent, field_name: str) -> str:
-    if hasattr(event.entities, field_name):
-        return str(getattr(event.entities, field_name))
-    value = getattr(event, field_name)
-    return "" if value is None else str(value)
