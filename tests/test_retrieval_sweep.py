@@ -15,6 +15,7 @@ import pytest
 
 from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
 from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
+from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, register_arm
 from bakeoff.application.retrieval_sweep import RetrievalSweep, SweepDependencies
@@ -28,6 +29,8 @@ from bakeoff.domain.retrieval_scoring import RankedListScorer
 from bakeoff.domain.sweep_plan import ArmSweep, ClosedSelection, SweepPlan
 from bakeoff.entrypoints.compose import Composition
 from event_builders import make_event
+from fake_embedding_model import FakeEmbeddingModel
+from fake_reranker import FakeReranker
 from query_builders import make_query
 
 CORPUS_ID = "fixture"
@@ -162,6 +165,9 @@ def dependencies_of(
             new_lexical_index=lambda _options: (_ for _ in ()).throw(
                 InvalidConfigurationError("this arm builds no lexical index")
             ),
+            new_vector_index=lambda _options: NumpyVectorIndex(),
+            new_embedding_model=FakeEmbeddingModel,
+            new_reranker=FakeReranker,
         ),
         scorer=RankedListScorer(),
         sink=sink,

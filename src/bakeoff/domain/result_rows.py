@@ -11,9 +11,11 @@ from collections.abc import Mapping
 
 from bakeoff.domain.metrics import (
     ChainRetrievalMetrics,
+    ChainVerdictMetrics,
     PointLookupRetrievalMetrics,
     PrecedentRetrievalMetrics,
     RetrievalMetrics,
+    VerdictMetrics,
 )
 from bakeoff.domain.run_configuration import RunConfiguration
 
@@ -39,6 +41,52 @@ def retrieval_result_row(
     row |= _at_depth("recall_at", metrics.recall_at_k)
     row |= _per_class_columns(metrics)
     return row
+
+
+def verdict_result_row(
+    run_configuration: RunConfiguration, metrics: VerdictMetrics
+) -> Mapping[str, ResultCell]:
+    """The mode-E row. Names the generator too, which the mode-R row has no reason to.
+
+    A ranked list is the same list whoever reads it, so a retrieval row is a measurement of an
+    arm. A verdict is a measurement of one arm and one model reading one prompt, and a table that
+    does not say which model would let two runs of different models sit in one column.
+    """
+    row: dict[str, ResultCell] = {
+        "corpus_id": run_configuration.corpus_id,
+        "query_class": run_configuration.query_class.value,
+        "rung_size": run_configuration.rung_size,
+        "arm_id": run_configuration.arm_id,
+        "config_hash": run_configuration.config_hash,
+        "generator_model_version": run_configuration.generator_model_version,
+        "prompt_template_id": run_configuration.prompt_template_id,
+        "false_negative_rate": metrics.false_negative_rate,
+        "missed_as_benign_rate": metrics.missed_as_benign_rate,
+        "false_positive_rate": metrics.false_positive_rate,
+        "correct_abstention_rate": metrics.correct_abstention_rate,
+        "wrongful_abstention_rate": metrics.wrongful_abstention_rate,
+        "answer_set_f1": metrics.answer_set_f1,
+        "citation_validity": metrics.citation_validity,
+        "citation_precision": metrics.citation_precision,
+        "citation_recall": metrics.citation_recall,
+        "gated_correctness": metrics.gated_correctness,
+        "input_tokens_per_case": metrics.input_tokens_per_case,
+        "output_tokens_per_case": metrics.output_tokens_per_case,
+        "cost_per_case": metrics.cost_per_case,
+        "gpu_seconds_per_case": metrics.gpu_seconds_per_case,
+        "p50_latency_ms": metrics.p50_latency_ms,
+        "p95_latency_ms": metrics.p95_latency_ms,
+    }
+    row |= _chain_verdict_columns(metrics.chain)
+    return row
+
+
+def _chain_verdict_columns(chain: ChainVerdictMetrics | None) -> dict[str, ResultCell]:
+    """Absent rather than null on the other two classes: a table holds one class, so a column
+    every row of it leaves empty is a column that class does not have."""
+    if chain is None:
+        return {}
+    return {"step_recall": chain.step_recall, "order_agreement_tau": chain.order_agreement_tau}
 
 
 def results_table_name(run_configuration: RunConfiguration) -> str:

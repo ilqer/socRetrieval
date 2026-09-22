@@ -8,7 +8,7 @@ real implementation; see ARCHITECTURE.md section 6.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -18,7 +18,7 @@ from numpy.typing import NDArray
 
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent, TemplateAssignment
 from bakeoff.domain.metrics import RetrievalMetrics, ScoringRequest, VerdictMetrics
-from bakeoff.domain.queries import EvaluationQuery, ExpectedOutcome
+from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.retrieval import (
     IndexedDocument,
     IndexStatistics,
@@ -27,7 +27,8 @@ from bakeoff.domain.retrieval import (
     ScoredDocument,
 )
 from bakeoff.domain.run_configuration import RunConfiguration
-from bakeoff.domain.verdicts import GenerationResult
+from bakeoff.domain.verdict_scoring import AnsweredCase
+from bakeoff.domain.verdicts import GenerationResult, TokenPrices
 
 type FloatVector = NDArray[np.float32]
 type FloatMatrix = NDArray[np.float32]
@@ -99,6 +100,22 @@ class EmbeddingModel(Protocol):
     def embed_query(self, text: str, instruction_prefix: str | None) -> FloatVector: ...
 
 
+class Reranker(Protocol):
+    """Created with A4, where a second implementation makes the axis real (ARCHITECTURE 6.1).
+
+    A cross-encoder reads the query and one document together rather than embedding each alone,
+    so it cannot be an index: it scores a candidate pool the cheap legs already produced
+    (`rerank.candidate_pool_size`).
+    """
+
+    @property
+    def model_id(self) -> str: ...
+
+    def rerank(
+        self, query_text: str, candidates: Sequence[IndexedDocument], depth: int
+    ) -> tuple[ScoredDocument, ...]: ...
+
+
 class Retriever(Protocol):
     """The benchmark itself: seven arms and the controls that produce a ranked list."""
 
@@ -124,6 +141,41 @@ class Generator(Protocol):
     ) -> GenerationResult: ...
 
 
+class Classifier(Protocol):
+    """A random forest on the box, a deterministic fake in the suite (protocol §3 r40).
+
+    Takes plain rows of numbers rather than a framework's own matrix type, so the domain that
+    builds the features never learns which library is fitted on them.
+    """
+
+    @property
+    def model_id(self) -> str: ...
+
+    def fit(self, vectors: Sequence[Sequence[float]], labels: Sequence[bool]) -> None: ...
+
+    def predict_is_attack(self, vectors: Sequence[Sequence[float]]) -> tuple[bool, ...]: ...
+
+
+class Detector(Protocol):
+    """C1 and C2: a control that reaches a verdict with no generator in it.
+
+    Not a `Retriever`, because neither produces a ranked list and neither is scored on one. Not a
+    `Generator` either, though it returns what one returns: `generate` is handed the evidence an
+    arm retrieved, and these two are handed nothing — C1 has to be fitted on the whole rung and
+    C2 has to read the alerts shipped beside it, both before any query arrives. An implementation
+    of `Generator` here would take an evidence argument it must ignore and would still have
+    nowhere to be prepared. The axis is real rather than hypothetical: two controls fill this,
+    and they share exactly these two calls (ARCHITECTURE.md section 6).
+    """
+
+    @property
+    def control_id(self) -> str: ...
+
+    def prepare(self, corpus_slice: CorpusSlice) -> None: ...
+
+    def decide(self, query: EvaluationQuery) -> GenerationResult: ...
+
+
 class RetrievalScorer(Protocol):
     """Mode R. Computed from the ranked list with no generator involved."""
 
@@ -137,9 +189,9 @@ class VerdictScorer(Protocol):
 
     def score(
         self,
-        generations: Sequence[GenerationResult],
-        expectations: Mapping[str, ExpectedOutcome],
+        cases: Sequence[AnsweredCase],
         request: ScoringRequest,
+        prices: TokenPrices,
     ) -> VerdictMetrics: ...
 
 

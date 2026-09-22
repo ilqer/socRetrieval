@@ -260,6 +260,7 @@ def _verdict_metrics(query_class: QueryClass, chain: ChainVerdictMetrics | None)
     return VerdictMetrics(
         query_class=query_class,
         false_negative_rate=0.1,
+        missed_as_benign_rate=0.05,
         false_positive_rate=0.0,
         correct_abstention_rate=1.0,
         wrongful_abstention_rate=0.0,
@@ -271,6 +272,7 @@ def _verdict_metrics(query_class: QueryClass, chain: ChainVerdictMetrics | None)
         input_tokens_per_case=1200.0,
         output_tokens_per_case=180.0,
         cost_per_case=0.0,
+        gpu_seconds_per_case=0.9,
         p50_latency_ms=900.0,
         p95_latency_ms=1800.0,
         chain=chain,

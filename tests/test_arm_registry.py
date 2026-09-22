@@ -7,6 +7,7 @@ from collections.abc import Mapping
 import pytest
 
 from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
+from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import (
     ArmDependencies,
@@ -21,7 +22,9 @@ from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult
+from fake_embedding_model import FakeEmbeddingModel
 from fake_lexical_index import FakeLexicalIndex
+from fake_reranker import FakeReranker
 
 
 class PassthroughRetriever:
@@ -62,6 +65,9 @@ def dependencies(protocol: ProtocolConstants) -> ArmDependencies:
         event_store=InMemoryEventStore(),
         clock=SystemClock(),
         new_lexical_index=FakeLexicalIndex,
+        new_vector_index=lambda _options: NumpyVectorIndex(),
+        new_embedding_model=FakeEmbeddingModel,
+        new_reranker=FakeReranker,
     )
 
 

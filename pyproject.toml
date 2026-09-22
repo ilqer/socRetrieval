@@ -11,6 +11,12 @@ dependencies = [
     "pyarrow>=25.0.1",
 ]
 
+[project.optional-dependencies]
+# Extras, not a dependency group: `uv sync --all-groups` skips these, so the laptop that writes
+# the code stays torch-free and the GPU box runs `uv sync --all-extras`.
+dense = ["sentence-transformers>=3.0"]
+classical = ["scikit-learn>=1.5"]
+
 [project.scripts]
 bakeoff = "bakeoff.entrypoints.cli:main"
 
@@ -68,7 +74,13 @@ disallow_any_explicit = false
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["bm25s", "bm25s.*", "drain3", "drain3.*", "pyarrow", "pyarrow.*"]
+module = [
+    "bm25s", "bm25s.*",
+    "drain3", "drain3.*",
+    "pyarrow", "pyarrow.*",
+    "sentence_transformers", "sentence_transformers.*",
+    "sklearn", "sklearn.*",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

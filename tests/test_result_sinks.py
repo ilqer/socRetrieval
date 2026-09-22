@@ -14,12 +14,22 @@ from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
 from bakeoff.adapters.parquet_result_sink import (
     MANIFEST_NAME,
     RETRIEVAL_DIRECTORY,
+    VERDICT_DIRECTORY,
     ParquetResultSink,
 )
 from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWrittenError
-from bakeoff.domain.metrics import PointLookupRetrievalMetrics, RetrievalMetrics
+from bakeoff.domain.metrics import (
+    ChainVerdictMetrics,
+    PointLookupRetrievalMetrics,
+    RetrievalMetrics,
+    VerdictMetrics,
+)
 from bakeoff.domain.queries import QueryClass
-from bakeoff.domain.result_rows import results_table_name, retrieval_result_row
+from bakeoff.domain.result_rows import (
+    results_table_name,
+    retrieval_result_row,
+    verdict_result_row,
+)
 from bakeoff.domain.run_configuration import RunConfiguration
 from bakeoff.domain.run_manifest import RunManifest
 
@@ -216,3 +226,145 @@ def test_an_arm_that_swept_nothing_could_not_have_reported_a_configuration() -> 
             started_at_utc=datetime(2026, 3, 1, 9, 0, tzinfo=UTC),
             swept_configuration_count_by_arm_id={"a1_bm25": 0},
         )
+
+
+def verdict_metrics_of(gated_correctness: float = 0.5) -> VerdictMetrics:
+    return VerdictMetrics(
+        query_class=QueryClass.POINT_LOOKUP,
+        false_negative_rate=0.25,
+        missed_as_benign_rate=0.125,
+        false_positive_rate=0.1,
+        correct_abstention_rate=0.9,
+        wrongful_abstention_rate=0.05,
+        answer_set_f1=0.6,
+        citation_validity=0.95,
+        citation_precision=0.7,
+        citation_recall=0.8,
+        gated_correctness=gated_correctness,
+        input_tokens_per_case=1800.0,
+        output_tokens_per_case=220.0,
+        cost_per_case=0.0,
+        gpu_seconds_per_case=1.5,
+        p50_latency_ms=1400.0,
+        p95_latency_ms=2600.0,
+    )
+
+
+def test_a_verdict_row_carries_the_cell_that_produced_it_then_the_numbers() -> None:
+    row = verdict_result_row(run_configuration(), verdict_metrics_of())
+
+    assert row["corpus_id"] == "fixture"
+    assert row["query_class"] == "POINT_LOOKUP"
+    assert row["arm_id"] == "a1_bm25"
+    assert row["false_negative_rate"] == pytest.approx(0.25)
+    assert row["missed_as_benign_rate"] == pytest.approx(0.125)
+    assert row["gated_correctness"] == pytest.approx(0.5)
+    assert row["gpu_seconds_per_case"] == pytest.approx(1.5)
+
+
+def test_a_verdict_row_names_the_generator_that_produced_it() -> None:
+    """Mode R is the same whoever generates; mode E is a measurement of one model."""
+    row = verdict_result_row(run_configuration(), verdict_metrics_of())
+
+    assert row["generator_model_version"] == "none"
+    assert row["prompt_template_id"] == "none"
+
+
+def test_only_a_chain_row_carries_the_chain_columns() -> None:
+    row = verdict_result_row(run_configuration(), verdict_metrics_of())
+
+    assert "step_recall" not in row
+    assert "order_agreement_tau" not in row
+
+
+def test_a_chain_verdict_row_carries_step_recall_and_order_agreement() -> None:
+    metrics = VerdictMetrics(
+        **{
+            **{
+                name: getattr(verdict_metrics_of(), name)
+                for name in (
+                    "false_negative_rate",
+                    "missed_as_benign_rate",
+                    "false_positive_rate",
+                    "correct_abstention_rate",
+                    "wrongful_abstention_rate",
+                    "answer_set_f1",
+                    "citation_validity",
+                    "citation_precision",
+                    "citation_recall",
+                    "gated_correctness",
+                    "input_tokens_per_case",
+                    "output_tokens_per_case",
+                    "cost_per_case",
+                    "gpu_seconds_per_case",
+                    "p50_latency_ms",
+                    "p95_latency_ms",
+                )
+            },
+            "query_class": QueryClass.CHAIN,
+            "chain": ChainVerdictMetrics(step_recall=0.4, order_agreement_tau=0.75),
+        }
+    )
+
+    row = verdict_result_row(run_configuration(), metrics)
+
+    assert row["step_recall"] == pytest.approx(0.4)
+    assert row["order_agreement_tau"] == pytest.approx(0.75)
+
+
+def test_the_in_memory_sink_holds_verdicts_under_the_same_commit_rule() -> None:
+    sink = InMemoryResultSink()
+    sink.record_verdict(run_configuration(), verdict_metrics_of())
+
+    assert sink.table_names == ()
+
+    sink.commit()
+
+    rows = sink.verdict_rows_of(results_table_name(run_configuration()))
+    assert [row["gated_correctness"] for row in rows] == [pytest.approx(0.5)]
+    assert sink.rows_of(results_table_name(run_configuration())) == ()
+
+
+def test_retrieval_and_verdict_tables_of_one_cell_stay_apart(tmp_path: Path) -> None:
+    """One cell produces two tables of different shapes; pooling them would mean a row whose
+    half the columns are null, which is the stringly typed record the types exist to prevent."""
+    sink = ParquetResultSink(tmp_path, MANIFEST)
+    sink.record_retrieval(run_configuration(), metrics_of())
+    sink.record_verdict(run_configuration(), verdict_metrics_of())
+
+    sink.commit()
+
+    run = tmp_path / "run-0001"
+    assert [path.name for path in (run / RETRIEVAL_DIRECTORY).iterdir()] == [
+        "fixture__POINT_LOOKUP__1000.parquet"
+    ]
+    assert [path.name for path in (run / VERDICT_DIRECTORY).iterdir()] == [
+        "fixture__POINT_LOOKUP__1000.parquet"
+    ]
+
+
+def test_a_run_with_no_verdicts_writes_no_verdict_directory(tmp_path: Path) -> None:
+    """Mode R runs on its own constantly; an empty directory would read as a mode-E run of zero
+    cases rather than a sweep that never generated."""
+    sink = ParquetResultSink(tmp_path, MANIFEST)
+    sink.record_retrieval(run_configuration(), metrics_of())
+
+    sink.commit()
+
+    assert not (tmp_path / "run-0001" / VERDICT_DIRECTORY).exists()
+
+
+def test_the_written_verdict_table_reads_back_as_columns(tmp_path: Path) -> None:
+    sink = ParquetResultSink(tmp_path, MANIFEST)
+    sink.record_verdict(run_configuration(), verdict_metrics_of())
+
+    sink.commit()
+
+    written = tmp_path / "run-0001" / VERDICT_DIRECTORY / "fixture__POINT_LOOKUP__1000.parquet"
+    rows = (
+        duckdb.connect()
+        .execute(f"SELECT missed_as_benign_rate, generator_model_version FROM '{written}'")
+        .fetchall()
+    )
+
+    assert rows == [(0.125, "none")]

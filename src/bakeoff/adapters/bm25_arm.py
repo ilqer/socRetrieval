@@ -18,13 +18,7 @@ from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.hashing import canonical_digest
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
-from bakeoff.domain.rendering import (
-    FieldStyle,
-    RenderProfile,
-    TemplateUse,
-    render_documents,
-    render_event,
-)
+from bakeoff.domain.rendering import FieldStyle, RenderedRung, RenderProfile, TemplateUse
 from bakeoff.domain.retrieval import (
     IndexStatistics,
     RetrievalResult,
@@ -53,8 +47,7 @@ class Bm25Arm:
             protocol, unit=_choice(options, "chunk_unit", ChunkUnit)
         )
         self._index: LexicalIndex | None = None
-        self._event_ids_by_document: dict[str, tuple[str, ...]] = {}
-        self._rendered_text_by_event_id: dict[str, str] = {}
+        self._rung = RenderedRung.of((), self._render_profile, self._chunking)
 
     @property
     def arm_id(self) -> str:
@@ -63,17 +56,9 @@ class Bm25Arm:
     def index(self, corpus_slice: CorpusSlice) -> IndexStatistics:
         """Reads the rung, renders it into documents, and builds a fresh index over them."""
         events = tuple(self._event_store.read(corpus_slice))
-        documents = render_documents(events, self._render_profile, self._chunking)
-        self._event_ids_by_document = {
-            document.document_id: document.event_ids for document in documents
-        }
-        # Kept per event, not per document: the evidence block cites events, and a chunk covering
-        # forty of them would otherwise hand the generator the same forty lines forty times.
-        self._rendered_text_by_event_id = {
-            event.event_id: render_event(event, self._render_profile) for event in events
-        }
+        self._rung = RenderedRung.of(events, self._render_profile, self._chunking)
         self._index = self._new_lexical_index(self._options)
-        return self._index.build([document.as_indexed_document() for document in documents])
+        return self._index.build(self._rung.indexed_documents())
 
     def retrieve(self, query: EvaluationQuery, depth: int) -> RetrievalResult:
         if self._index is None:
@@ -82,7 +67,8 @@ class Bm25Arm:
         scored_documents = self._index.search(query.text, depth)
         # Documents expand into events first and are cut to depth afterwards: cutting before the
         # expansion would drop events that a chunk near the boundary legitimately reaches.
-        ranked = event_ranking_from_documents(scored_documents, self._event_ids_by_document)[:depth]
+        expanded = event_ranking_from_documents(scored_documents, self._rung.event_ids_by_document)
+        ranked = expanded[:depth]
         elapsed_seconds = self._clock.monotonic_seconds() - started_at
         return RetrievalResult(
             query_id=query.query_id,
@@ -90,7 +76,7 @@ class Bm25Arm:
             evidence=tuple(
                 RetrievedEvidence(
                     event_id=scored.event_id,
-                    rendered_text=self._rendered_text_by_event_id.get(scored.event_id, ""),
+                    rendered_text=self._rung.text_of(scored.event_id),
                     score=scored.score,
                     rank=rank,
                 )

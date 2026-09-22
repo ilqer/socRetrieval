@@ -73,6 +73,7 @@ class VerdictMetrics:
 
     query_class: QueryClass
     false_negative_rate: float
+    missed_as_benign_rate: float
     false_positive_rate: float
     correct_abstention_rate: float
     wrongful_abstention_rate: float
@@ -84,6 +85,7 @@ class VerdictMetrics:
     input_tokens_per_case: float
     output_tokens_per_case: float
     cost_per_case: float
+    gpu_seconds_per_case: float
     p50_latency_ms: float
     p95_latency_ms: float
     chain: ChainVerdictMetrics | None = None

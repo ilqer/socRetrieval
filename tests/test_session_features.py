@@ -1,0 +1,105 @@
+"""C1's features, before any classifier sees them (protocol `controls.c1_classical`)."""
+
+from __future__ import annotations
+
+import pytest
+
+from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.session_features import WindowedRung, message_type_of
+from event_builders import make_event
+
+KEY = ("host", "user")
+SPLIT_MINUTES = 30
+
+
+def rung_of(*events: object) -> WindowedRung:
+    return WindowedRung.of(list(events), KEY, SPLIT_MINUTES)  # type: ignore[arg-type]
+
+
+def test_a_window_counts_each_kind_of_message_it_holds() -> None:
+    rung = rung_of(
+        make_event("e1", "09:00:00", host="h", user="alice", message="failed password"),
+        make_event("e2", "09:01:00", host="h", user="alice", message="failed password"),
+        make_event("e3", "09:02:00", host="h", user="alice", message="accepted password"),
+    )
+
+    assert len(rung.windows) == 1
+    assert rung.windows[0].counts == {"failed password": 2, "accepted password": 1}
+
+
+def test_a_mined_template_is_what_gets_counted_rather_than_the_raw_line() -> None:
+    """`sudo: alice` and `sudo: bob` are one kind of thing, which is the point of mining."""
+    assert message_type_of(make_event("e1", message="sudo: alice")) == "sudo: alice"
+    assert message_type_of(make_event("e2", message="sudo: alice", template_id="T7")) == "T7"
+
+
+def test_the_vocabulary_is_ordered_so_a_column_means_one_thing() -> None:
+    rung = rung_of(
+        make_event("e1", "09:00:00", host="h", user="alice", message="zeta"),
+        make_event("e2", "10:00:00", host="h", user="bob", message="alpha"),
+    )
+
+    assert rung.vocabulary == ("alpha", "zeta")
+
+
+def test_a_window_vector_is_written_in_the_vocabulary_s_columns() -> None:
+    rung = rung_of(
+        make_event("e1", "09:00:00", host="h", user="alice", message="zeta"),
+        make_event("e2", "10:00:00", host="h", user="bob", message="alpha"),
+    )
+
+    assert rung.vectors_of(rung.windows) == ((0.0, 1.0), (1.0, 0.0))
+
+
+def test_a_window_holding_one_attack_step_is_an_attack_window() -> None:
+    rung = rung_of(
+        make_event("e1", "09:00:00", host="h", user="alice", message="a"),
+        make_event(
+            "e2", "09:01:00", host="h", user="alice", message="b", run_id="r1", step_label="T1110"
+        ),
+    )
+
+    assert rung.labels_of(rung.windows) == (True,)
+
+
+def test_the_split_puts_the_earlier_windows_on_the_training_side() -> None:
+    rung = rung_of(
+        *[
+            make_event(f"e{n}", f"{8 + n:02d}:00:00", host="h", user=f"u{n}", message="m")
+            for n in range(1, 6)
+        ]
+    )
+
+    fitted_on, judged_on = rung.chronological_split(0.8)
+
+    assert [window.window_id for window in fitted_on] == ["e1", "e2", "e3", "e4"]
+    assert [window.window_id for window in judged_on] == ["e5"]
+
+
+def test_a_split_that_empties_one_side_is_refused() -> None:
+    rung = rung_of(make_event("e1", "09:00:00", host="h", user="alice", message="m"))
+
+    with pytest.raises(InvalidConfigurationError, match="empty"):
+        rung.chronological_split(1.0)
+
+
+def test_the_window_an_anchor_falls_in_is_findable() -> None:
+    rung = rung_of(
+        make_event("e1", "09:00:00", host="h", user="alice", message="m"),
+        make_event("e2", "09:01:00", host="h", user="alice", message="m"),
+        make_event("e3", "11:00:00", host="h", user="bob", message="m"),
+    )
+
+    found = rung.window_holding("e2")
+
+    assert found is not None
+    assert found.window_id == "e1"
+    assert rung.window_holding("absent") is None
+
+
+def test_a_split_that_leaves_nothing_to_fit_on_is_refused() -> None:
+    """The share is legal and the split still empties a side: one window, 80/20, cut at zero."""
+    rung = rung_of(make_event("e1", "09:00:00", host="h", user="alice", message="m"))
+
+    with pytest.raises(InvalidConfigurationError, match="1 window"):
+        rung.chronological_split(0.8)

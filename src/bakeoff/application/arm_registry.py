@@ -9,7 +9,15 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from bakeoff.application.ports import Clock, EventStore, LexicalIndex, Retriever
+from bakeoff.application.ports import (
+    Clock,
+    EmbeddingModel,
+    EventStore,
+    LexicalIndex,
+    Reranker,
+    Retriever,
+    VectorIndex,
+)
 from bakeoff.domain.errors import InvalidConfigurationError, UnknownArmError
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 
@@ -25,13 +33,21 @@ class ArmDependencies:
 
     The index factory is handed the arm's options, because a lexical sweep moves what the index
     itself is - `lexical.k1`, `lexical.b`, `lexical.emit_subtokens`. The arm passes its options
-    along and never learns which implementation it got.
+    along and never learns which implementation it got. The dense, fusion and rerank factories
+    follow the same rule for `dense.*`, `fusion.*` and `rerank.*`.
+
+    Widened once for the whole dense family rather than per arm: A2 needs a vector index and a
+    model, A3 needs those and a lexical index, A4 needs all four. One field per collaborator is
+    what keeps `build_arm(arm_id, dependencies, options)` the entire registration contract.
     """
 
     protocol: ProtocolConstants
     event_store: EventStore
     clock: Clock
     new_lexical_index: Callable[[Mapping[str, ProtocolValue]], LexicalIndex]
+    new_vector_index: Callable[[Mapping[str, ProtocolValue]], VectorIndex]
+    new_embedding_model: Callable[[Mapping[str, ProtocolValue]], EmbeddingModel]
+    new_reranker: Callable[[Mapping[str, ProtocolValue]], Reranker]
 
 
 type ArmFactory = Callable[[ArmDependencies, Mapping[str, ProtocolValue]], Retriever]
