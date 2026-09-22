@@ -111,9 +111,7 @@ def prepared(tmp_path: Path, fixture_root: Path, queries_path: Path) -> Mapping[
     runs_root.mkdir()
     split_path = tmp_path / "split.json"
     assert main(["corpus", "build", *_shared(fixture_root, store_root, queries_path)]) == 0
-    assert (
-        main(["gold", "split", "--queries", str(queries_path), "--output", str(split_path)]) == 0
-    )
+    assert main(["gold", "split", "--queries", str(queries_path), "--output", str(split_path)]) == 0
     return {
         "store_root": store_root,
         "runs_root": runs_root,

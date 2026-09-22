@@ -53,9 +53,7 @@ class ShortcutArm:
         """Nothing is built. The rung itself is the index, which is the point of a shortcut."""
         self._events = tuple(self._event_store.read(corpus_slice))
         self._event_by_id = {event.event_id: event for event in self._events}
-        return IndexStatistics(
-            document_count=len(self._events), build_seconds=0.0, size_bytes=0
-        )
+        return IndexStatistics(document_count=len(self._events), build_seconds=0.0, size_bytes=0)
 
     def retrieve(self, query: EvaluationQuery, depth: int) -> RetrievalResult:
         started_at = self._clock.monotonic_seconds()
@@ -97,9 +95,7 @@ class TimeProximityArm(ShortcutArm):
     def ranked_events(self, query: EvaluationQuery) -> tuple[ScoredEventId, ...]:
         anchor = query.anchor.timestamp_utc
         scored = [
-            ScoredEventId(
-                event_id=event.event_id, score=_closeness(event.timestamp_utc, anchor)
-            )
+            ScoredEventId(event_id=event.event_id, score=_closeness(event.timestamp_utc, anchor))
             for event in self._events
         ]
         # Ties break by identifier so a ranking never depends on the order the store returned.

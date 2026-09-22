@@ -38,9 +38,7 @@ ARM_ID = "a1_bm25"
 class Bm25Arm:
     """Fills `Retriever`; it is a Protocol, so nothing here imports it to implement it."""
 
-    def __init__(
-        self, dependencies: ArmDependencies, options: Mapping[str, ProtocolValue]
-    ) -> None:
+    def __init__(self, dependencies: ArmDependencies, options: Mapping[str, ProtocolValue]) -> None:
         protocol = dependencies.protocol
         self._event_store = dependencies.event_store
         self._clock = dependencies.clock

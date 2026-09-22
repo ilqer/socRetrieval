@@ -90,9 +90,7 @@ class Bm25sLexicalIndex:
             raise IndexBuildError("no documents to index; an empty index scores every query zero")
         started_at = self._clock.monotonic_seconds()
         self._document_ids = tuple(document.document_id for document in documents)
-        corpus = [
-            list(tokenise(document.text, self._options.tokenising)) for document in documents
-        ]
+        corpus = [list(tokenise(document.text, self._options.tokenising)) for document in documents]
         index = bm25s.BM25(k1=self._options.k1, b=self._options.b, method=SCORING_METHOD)
         index.index(corpus, show_progress=False)
         self._index = index
