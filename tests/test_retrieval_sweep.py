@@ -31,6 +31,7 @@ from bakeoff.entrypoints.compose import Composition
 from event_builders import make_event
 from fake_embedding_model import FakeEmbeddingModel
 from fake_reranker import FakeReranker
+from fake_token_counter import FakeTokenCounter
 from query_builders import make_query
 
 CORPUS_ID = "fixture"
@@ -168,6 +169,7 @@ def dependencies_of(
             new_vector_index=lambda _options: NumpyVectorIndex(),
             new_embedding_model=FakeEmbeddingModel,
             new_reranker=FakeReranker,
+            new_token_counter=FakeTokenCounter,
         ),
         scorer=RankedListScorer(),
         sink=sink,

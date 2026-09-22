@@ -25,6 +25,7 @@ from bakeoff.adapters.corpora_file import (
 from bakeoff.adapters.drain3_template_miner import Drain3Options, Drain3TemplateMiner
 from bakeoff.adapters.environment import hardware_profile, short_file_digest
 from bakeoff.adapters.fixture_corpus_loader import FixtureCorpusLoader
+from bakeoff.adapters.huggingface_tokeniser import HuggingFaceTokenCounter
 from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.protocol_file import load_protocol_constants
@@ -45,6 +46,7 @@ from bakeoff.application.ports import (
     LexicalIndex,
     Reranker,
     TemplateMiner,
+    TokenCounter,
     VectorIndex,
 )
 from bakeoff.domain.errors import CorpusNotAvailableError, InvalidConfigurationError
@@ -78,6 +80,8 @@ def register_every_arm() -> None:
         bm25_arm,
         dense_arm,
         hybrid_arms,
+        long_context_arm,
+        oracle_arm,
         shortcut_arms,
     )
 
@@ -171,6 +175,23 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
             model_id=str(options.get("rerank_model", protocol.require_text("rerank.model")))
         )
 
+    def new_token_counter(options: Mapping[str, ProtocolValue]) -> TokenCounter:
+        """The generator's own tokeniser, named by the run rather than by a constant.
+
+        No protocol value can supply it: a count from another model's tokeniser is a count about
+        another run. The reference run cannot supply it either — it carries the unresolved
+        placeholder until phase 6 names a generator, and a placeholder that reached this far would
+        surface as an opaque failure inside the tokeniser loader, after a whole rung had been read
+        and rendered, rather than as the missing setting it is.
+        """
+        chosen = options.get("generator_model")
+        if chosen is None or str(chosen) in (UNRESOLVED, ""):
+            raise InvalidConfigurationError(
+                "a token counter needs generator_model in the arm's options: the count belongs to "
+                "the model the case will be put to, and no constant knows which that is"
+            )
+        return HuggingFaceTokenCounter(model_id=str(chosen))
+
     return ArmDependencies(
         protocol=composition.protocol,
         event_store=event_store,
@@ -179,6 +200,7 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
         new_vector_index=new_vector_index,
         new_embedding_model=new_embedding_model,
         new_reranker=new_reranker,
+        new_token_counter=new_token_counter,
     )
 
 

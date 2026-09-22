@@ -25,6 +25,7 @@ from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult
 from fake_embedding_model import FakeEmbeddingModel
 from fake_lexical_index import FakeLexicalIndex
 from fake_reranker import FakeReranker
+from fake_token_counter import FakeTokenCounter
 
 
 class PassthroughRetriever:
@@ -68,6 +69,7 @@ def dependencies(protocol: ProtocolConstants) -> ArmDependencies:
         new_vector_index=lambda _options: NumpyVectorIndex(),
         new_embedding_model=FakeEmbeddingModel,
         new_reranker=FakeReranker,
+        new_token_counter=FakeTokenCounter,
     )
 
 

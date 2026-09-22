@@ -27,6 +27,7 @@ from bakeoff.domain.queries import EvaluationQuery
 from event_builders import make_event
 from fake_embedding_model import FakeEmbeddingModel
 from fake_reranker import FakeReranker
+from fake_token_counter import FakeTokenCounter
 from query_builders import make_query
 
 # e3 is the anchor. e2 and e4 sit a minute either side of it; e1 and e5 are five minutes out.
@@ -62,6 +63,7 @@ def dependencies_of(protocol: ProtocolConstants) -> ArmDependencies:
         new_vector_index=no_vector_index,
         new_embedding_model=FakeEmbeddingModel,
         new_reranker=FakeReranker,
+        new_token_counter=FakeTokenCounter,
     )
 
 

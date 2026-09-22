@@ -16,6 +16,7 @@ from bakeoff.application.ports import (
     LexicalIndex,
     Reranker,
     Retriever,
+    TokenCounter,
     VectorIndex,
 )
 from bakeoff.domain.errors import InvalidConfigurationError, UnknownArmError
@@ -39,6 +40,11 @@ class ArmDependencies:
     Widened once for the whole dense family rather than per arm: A2 needs a vector index and a
     model, A3 needs those and a lexical index, A4 needs all four. One field per collaborator is
     what keeps `build_arm(arm_id, dependencies, options)` the entire registration contract.
+
+    Widened again for A0, which builds no index at all and instead has to measure the rung against
+    a model's context window. That is the one collaborator no existing field stands in for: an
+    embedding model does not count tokens, and counting them anywhere else would mean an arm
+    reaching past its dependencies for a tokeniser.
     """
 
     protocol: ProtocolConstants
@@ -48,6 +54,7 @@ class ArmDependencies:
     new_vector_index: Callable[[Mapping[str, ProtocolValue]], VectorIndex]
     new_embedding_model: Callable[[Mapping[str, ProtocolValue]], EmbeddingModel]
     new_reranker: Callable[[Mapping[str, ProtocolValue]], Reranker]
+    new_token_counter: Callable[[Mapping[str, ProtocolValue]], TokenCounter]
 
 
 type ArmFactory = Callable[[ArmDependencies, Mapping[str, ProtocolValue]], Retriever]
