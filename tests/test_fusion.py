@@ -44,15 +44,11 @@ def test_reciprocal_rank_fusion_reads_ranks_and_never_scores(
     modest = fuse(listed(("d1", 1.0), ("d2", 0.9)), listed(("d2", 0.5)), options)
     enormous = fuse(listed(("d1", 9000.0), ("d2", 8000.0)), listed(("d2", 0.5)), options)
 
-    assert [hit.score for hit in modest] == [
-        pytest.approx(hit.score) for hit in enormous
-    ]
+    assert [hit.score for hit in modest] == [pytest.approx(hit.score) for hit in enormous]
 
 
 def test_a_smaller_k_widens_the_gap_between_ranks(protocol: ProtocolConstants) -> None:
-    options = FusionOptions.from_protocol(
-        protocol, method=FusionMethod.RECIPROCAL_RANK, rrf_k=10
-    )
+    options = FusionOptions.from_protocol(protocol, method=FusionMethod.RECIPROCAL_RANK, rrf_k=10)
     fused = fuse(listed(("d1", 10.0), ("d2", 5.0)), (), options)
 
     assert fused[0].score == pytest.approx(1 / 11)
@@ -64,9 +60,7 @@ def test_convex_combination_normalises_each_list_before_weighing_it(
 ) -> None:
     # lexical 10/6/2 -> 1.0/0.5/0.0   dense 0.8/0.4/0.0 -> 1.0/0.5/0.0
     # at a dense weight of 0.75: d3 = 0.75, d2 = 0.375 + 0.125, d1 = 0.25
-    options = FusionOptions.from_protocol(
-        protocol, method=FusionMethod.CONVEX, dense_weight=0.75
-    )
+    options = FusionOptions.from_protocol(protocol, method=FusionMethod.CONVEX, dense_weight=0.75)
     fused = fuse(
         listed(("d1", 10.0), ("d2", 6.0), ("d3", 2.0)),
         listed(("d3", 0.8), ("d2", 0.4), ("d1", 0.0)),

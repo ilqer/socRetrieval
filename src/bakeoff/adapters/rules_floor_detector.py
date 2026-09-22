@@ -99,9 +99,7 @@ def _called(fired_on: Sequence[str]) -> Verdict:
     """Malicious exactly when a rule fired in the session, citing the alerts it fired on."""
     alerted = bool(fired_on)
     return Verdict(
-        classification=VerdictClassification.MALICIOUS
-        if alerted
-        else VerdictClassification.BENIGN,
+        classification=VerdictClassification.MALICIOUS if alerted else VerdictClassification.BENIGN,
         confidence=1.0,
         cited_event_ids=tuple(fired_on),
         answer_set=tuple(fired_on),

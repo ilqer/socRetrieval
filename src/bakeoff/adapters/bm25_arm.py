@@ -67,9 +67,8 @@ class Bm25Arm:
         scored_documents = self._index.search(query.text, depth)
         # Documents expand into events first and are cut to depth afterwards: cutting before the
         # expansion would drop events that a chunk near the boundary legitimately reaches.
-        ranked = event_ranking_from_documents(
-            scored_documents, self._rung.event_ids_by_document
-        )[:depth]
+        expanded = event_ranking_from_documents(scored_documents, self._rung.event_ids_by_document)
+        ranked = expanded[:depth]
         elapsed_seconds = self._clock.monotonic_seconds() - started_at
         return RetrievalResult(
             query_id=query.query_id,

@@ -30,12 +30,11 @@ from bakeoff.domain.retrieval import (
 
 ARM_ID = "a2_dense"
 
+
 class DenseArm:
     """Fills `Retriever`; it is a Protocol, so nothing here imports it to implement it."""
 
-    def __init__(
-        self, dependencies: ArmDependencies, options: Mapping[str, ProtocolValue]
-    ) -> None:
+    def __init__(self, dependencies: ArmDependencies, options: Mapping[str, ProtocolValue]) -> None:
         protocol = dependencies.protocol
         self._event_store = dependencies.event_store
         self._clock = dependencies.clock
@@ -79,9 +78,8 @@ class DenseArm:
         scored_documents = self._index.search(vector, depth)
         # Documents expand into events first and are cut to depth afterwards, as in A1: cutting
         # before the expansion would drop events a chunk near the boundary legitimately reaches.
-        ranked = event_ranking_from_documents(
-            scored_documents, self._rung.event_ids_by_document
-        )[:depth]
+        expanded = event_ranking_from_documents(scored_documents, self._rung.event_ids_by_document)
+        ranked = expanded[:depth]
         elapsed_seconds = self._clock.monotonic_seconds() - started_at
         return RetrievalResult(
             query_id=query.query_id,
@@ -112,9 +110,7 @@ def build_dense_arm(
     return DenseArm(dependencies, options)
 
 
-def _refuse_an_empty_rung(
-    arm_id: str, rung: RenderedRung, corpus_slice: CorpusSlice
-) -> None:
+def _refuse_an_empty_rung(arm_id: str, rung: RenderedRung, corpus_slice: CorpusSlice) -> None:
     """A rung with nothing in it was never built, and the embedder cannot say so.
 
     An empty list of texts embeds to an array with no second dimension, which the vector index

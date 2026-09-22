@@ -360,11 +360,11 @@ def test_the_written_verdict_table_reads_back_as_columns(tmp_path: Path) -> None
 
     sink.commit()
 
-    written = (
-        tmp_path / "run-0001" / VERDICT_DIRECTORY / "fixture__POINT_LOOKUP__1000.parquet"
+    written = tmp_path / "run-0001" / VERDICT_DIRECTORY / "fixture__POINT_LOOKUP__1000.parquet"
+    rows = (
+        duckdb.connect()
+        .execute(f"SELECT missed_as_benign_rate, generator_model_version FROM '{written}'")
+        .fetchall()
     )
-    rows = duckdb.connect().execute(
-        f"SELECT missed_as_benign_rate, generator_model_version FROM '{written}'"
-    ).fetchall()
 
     assert rows == [(0.125, "none")]

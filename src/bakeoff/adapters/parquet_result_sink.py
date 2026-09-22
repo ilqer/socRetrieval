@@ -73,9 +73,7 @@ class ParquetResultSink:
             _clear(staged)
 
 
-def _write_tables(
-    directory: Path, rows_by_table: dict[str, list[dict[str, ResultCell]]]
-) -> None:
+def _write_tables(directory: Path, rows_by_table: dict[str, list[dict[str, ResultCell]]]) -> None:
     """A mode that recorded nothing leaves no directory: an empty one reads as a sweep that ran
     and measured zero, rather than one that never ran that mode at all."""
     if not rows_by_table:

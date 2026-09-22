@@ -182,9 +182,7 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
     )
 
 
-def control_dependencies(
-    composition: Composition, event_store: EventStore
-) -> ControlDependencies:
+def control_dependencies(composition: Composition, event_store: EventStore) -> ControlDependencies:
     """The mirror of `arm_dependencies`, for the two controls that reach a verdict directly."""
 
     def new_classifier(options: Mapping[str, ProtocolValue]) -> Classifier:

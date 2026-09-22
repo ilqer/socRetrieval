@@ -308,14 +308,38 @@ def test_a_case_counts_as_correct_only_when_it_is_right_and_grounded(
     # 1 of 5
     gold = {name: GoldSet(("e1",)) for name in ("q1", "q2", "q3", "q4")}
     cases = [
-        case_of("q1", expectation(MALICIOUS, ("e1",)), MALICIOUS, cited=("e1",), shown=("e1",),
-                answered=("e1",)),
-        case_of("q2", expectation(MALICIOUS, ("e1",)), MALICIOUS, cited=("e9",), shown=("e1",),
-                answered=("e1",)),
-        case_of("q3", expectation(MALICIOUS, ("e1",)), MALICIOUS, cited=("e1",), shown=("e1",),
-                answered=("e1", "e2")),
-        case_of("q4", expectation(MALICIOUS, ("e1",)), BENIGN, cited=("e1",), shown=("e1",),
-                answered=("e1",)),
+        case_of(
+            "q1",
+            expectation(MALICIOUS, ("e1",)),
+            MALICIOUS,
+            cited=("e1",),
+            shown=("e1",),
+            answered=("e1",),
+        ),
+        case_of(
+            "q2",
+            expectation(MALICIOUS, ("e1",)),
+            MALICIOUS,
+            cited=("e9",),
+            shown=("e1",),
+            answered=("e1",),
+        ),
+        case_of(
+            "q3",
+            expectation(MALICIOUS, ("e1",)),
+            MALICIOUS,
+            cited=("e1",),
+            shown=("e1",),
+            answered=("e1", "e2"),
+        ),
+        case_of(
+            "q4",
+            expectation(MALICIOUS, ("e1",)),
+            BENIGN,
+            cited=("e1",),
+            shown=("e1",),
+            answered=("e1",),
+        ),
         case_of("n1", expectation(BENIGN, should_abstain=True), BENIGN),
     ]
 
@@ -332,8 +356,14 @@ def test_a_null_case_counts_as_correct_exactly_when_it_abstained(
     cases = [
         case_of("n1", expectation(BENIGN, should_abstain=True), BENIGN, has_abstained=True),
         case_of("n2", expectation(BENIGN, should_abstain=True), BENIGN),
-        case_of("q1", expectation(MALICIOUS, ("e1",)), MALICIOUS, cited=("e1",), shown=("e1",),
-                answered=("e1",)),
+        case_of(
+            "q1",
+            expectation(MALICIOUS, ("e1",)),
+            MALICIOUS,
+            cited=("e1",),
+            shown=("e1",),
+            answered=("e1",),
+        ),
     ]
 
     metrics = CaseScorer().score(cases, request_for(protocol, cases), FREE)
@@ -408,8 +438,9 @@ def test_a_chain_step_is_recalled_when_any_one_of_its_events_is_cited(
         quiet_case(),
     ]
 
-    metrics = CaseScorer().score(cases, request_for(protocol, query_class=QueryClass.CHAIN,
-                                                   gold=gold), FREE)
+    metrics = CaseScorer().score(
+        cases, request_for(protocol, query_class=QueryClass.CHAIN, gold=gold), FREE
+    )
 
     assert metrics.chain is not None
     assert metrics.chain.step_recall == pytest.approx(2 / 3)
@@ -424,8 +455,9 @@ def test_citing_the_steps_in_the_order_they_happened_agrees_perfectly(
         quiet_case(),
     ]
 
-    metrics = CaseScorer().score(cases, request_for(protocol, query_class=QueryClass.CHAIN,
-                                                   gold=gold), FREE)
+    metrics = CaseScorer().score(
+        cases, request_for(protocol, query_class=QueryClass.CHAIN, gold=gold), FREE
+    )
 
     assert metrics.chain is not None
     assert metrics.chain.order_agreement_tau == pytest.approx(1.0)
@@ -438,8 +470,9 @@ def test_citing_the_steps_backwards_disagrees_completely(protocol: ProtocolConst
         quiet_case(),
     ]
 
-    metrics = CaseScorer().score(cases, request_for(protocol, query_class=QueryClass.CHAIN,
-                                                   gold=gold), FREE)
+    metrics = CaseScorer().score(
+        cases, request_for(protocol, query_class=QueryClass.CHAIN, gold=gold), FREE
+    )
 
     assert metrics.chain is not None
     assert metrics.chain.order_agreement_tau == pytest.approx(-1.0)
@@ -453,8 +486,9 @@ def test_one_step_out_of_place_costs_the_pairs_it_reverses(protocol: ProtocolCon
         quiet_case(),
     ]
 
-    metrics = CaseScorer().score(cases, request_for(protocol, query_class=QueryClass.CHAIN,
-                                                   gold=gold), FREE)
+    metrics = CaseScorer().score(
+        cases, request_for(protocol, query_class=QueryClass.CHAIN, gold=gold), FREE
+    )
 
     assert metrics.chain is not None
     assert metrics.chain.order_agreement_tau == pytest.approx(1 / 3)
@@ -478,8 +512,7 @@ def test_a_case_that_cited_fewer_than_two_steps_has_no_order_to_agree_with(
         "q2": chain_gold(("e4",), ("e5",), ("e6",)),
     }
     cases = [
-        case_of("q1", expectation(MALICIOUS), cited=("e1", "e2", "e3"),
-                shown=("e1", "e2", "e3")),
+        case_of("q1", expectation(MALICIOUS), cited=("e1", "e2", "e3"), shown=("e1", "e2", "e3")),
         case_of("q2", expectation(MALICIOUS), cited=("e4",), shown=("e4", "e5", "e6")),
         quiet_case(),
     ]

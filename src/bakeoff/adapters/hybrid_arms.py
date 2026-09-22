@@ -35,6 +35,7 @@ from bakeoff.domain.retrieval import (
 HYBRID_ARM_ID = "a3_hybrid"
 RERANK_ARM_ID = "a4_rerank"
 
+
 class HybridArm:
     """A3. Fills `Retriever`; it is a Protocol, so nothing here imports it to implement it."""
 
@@ -108,9 +109,7 @@ class HybridArm:
             config_hash=self._configuration_digest(),
         )
 
-    def _ranked_documents(
-        self, query: EvaluationQuery, depth: int
-    ) -> tuple[ScoredDocument, ...]:
+    def _ranked_documents(self, query: EvaluationQuery, depth: int) -> tuple[ScoredDocument, ...]:
         """A3 stops at the fusion. Each leg is searched to the depth the caller asked for: no
         source gives a pool size for fusion, and inventing one would be a sweep axis nobody set."""
         return self._fused(query, depth)
@@ -155,17 +154,13 @@ class RerankArm(HybridArm):
         self._reranker = dependencies.new_reranker(options)
         self._pool_size = dependencies.protocol.require_integer("rerank.candidate_pool_size")
 
-    def _ranked_documents(
-        self, query: EvaluationQuery, depth: int
-    ) -> tuple[ScoredDocument, ...]:
+    def _ranked_documents(self, query: EvaluationQuery, depth: int) -> tuple[ScoredDocument, ...]:
         pooled = self._fused(query, max(self._pool_size, depth))
         return self._reranker.rerank(query.text, self._candidates(pooled), depth)
 
     def _candidates(self, pooled: Sequence[ScoredDocument]) -> list[IndexedDocument]:
         """The cross-encoder reads text, so the pool's identifiers are resolved back to it."""
-        text_by_id = {
-            document.document_id: document.text for document in self._rung.documents
-        }
+        text_by_id = {document.document_id: document.text for document in self._rung.documents}
         return [
             IndexedDocument(document_id=hit.document_id, text=text_by_id[hit.document_id])
             for hit in pooled
@@ -198,9 +193,7 @@ def build_rerank_arm(
     return RerankArm(RERANK_ARM_ID, dependencies, options)
 
 
-def _refuse_an_empty_rung(
-    arm_id: str, rung: RenderedRung, corpus_slice: CorpusSlice
-) -> None:
+def _refuse_an_empty_rung(arm_id: str, rung: RenderedRung, corpus_slice: CorpusSlice) -> None:
     """A rung with nothing in it was never built, and the embedder cannot say so.
 
     An empty list of texts embeds to an array with no second dimension, which the vector index

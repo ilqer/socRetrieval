@@ -70,9 +70,7 @@ class WindowedRung:
         session_key_names: Sequence[str],
         inactivity_split_minutes: int,
     ) -> WindowedRung:
-        grouped = group_into_session_windows(
-            events, session_key_names, inactivity_split_minutes
-        )
+        grouped = group_into_session_windows(events, session_key_names, inactivity_split_minutes)
         windows = tuple(SessionWindow.of(window) for window in grouped)
         # Sorted, so the column a message type occupies does not depend on which window happened
         # to mention it first. A vector means nothing unless both fits read the same columns.
@@ -88,9 +86,9 @@ class WindowedRung:
     def labels_of(self, windows: Sequence[SessionWindow]) -> tuple[bool, ...]:
         return tuple(window.is_attack for window in windows)
 
-    def chronological_split(self, train_share: float) -> tuple[
-        tuple[SessionWindow, ...], tuple[SessionWindow, ...]
-    ]:
+    def chronological_split(
+        self, train_share: float
+    ) -> tuple[tuple[SessionWindow, ...], tuple[SessionWindow, ...]]:
         """The earlier windows to fit on, the later ones to be judged on (protocol §3 r40).
 
         Chronological rather than random: a random split puts a session's neighbours on both

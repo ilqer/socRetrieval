@@ -144,9 +144,7 @@ def _orders_worth_measuring(
     never commits would outrank one that found every step and listed them backwards. `step_recall`
     is what reads those cases, and reads them at 0.0.
     """
-    orders = (
-        _cited_step_order(case, request.gold_for(case.query_id)) for case in answerable
-    )
+    orders = (_cited_step_order(case, request.gold_for(case.query_id)) for case in answerable)
     return [order for order in orders if len(order) >= 2]
 
 
@@ -166,9 +164,7 @@ def _cited_step_order(case: AnsweredCase, gold: GoldSet) -> tuple[int, ...]:
     together would otherwise score its own repetition as agreement.
     """
     step_of_event = {
-        event_id: place
-        for place, step in enumerate(gold.groups)
-        for event_id in step.event_ids
+        event_id: place for place, step in enumerate(gold.groups) for event_id in step.event_ids
     }
     order: list[int] = []
     for event_id in case.generation.verdict.cited_event_ids:
