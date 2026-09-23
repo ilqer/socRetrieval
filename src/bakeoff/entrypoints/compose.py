@@ -15,6 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from bakeoff import __version__
+from bakeoff.adapters.ait_lds_corpus_loader import AitLdsCorpusLoader
 from bakeoff.adapters.bm25s_lexical_index import Bm25sLexicalIndex, Bm25sOptions
 from bakeoff.adapters.corpora_file import (
     CORPORA_FILE_NAME,
@@ -245,6 +246,9 @@ class CorpusSource:
 
 _CORPUS_SOURCES: dict[str, Callable[[], CorpusSource]] = {
     FIXTURE_CORPUS_ID: lambda: CorpusSource(FIXTURE_CORPUS_ID, FixtureCorpusLoader(), "corpus"),
+    AitLdsCorpusLoader.corpus_id: lambda: CorpusSource(
+        AitLdsCorpusLoader.corpus_id, AitLdsCorpusLoader(), AitLdsCorpusLoader.corpus_id
+    ),
 }
 
 

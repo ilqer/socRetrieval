@@ -21,6 +21,8 @@ def build_sampling_units(
     events: Iterable[NormalizedEvent],
     session_key_names: Sequence[str],
     inactivity_split_minutes: int,
+    *,
+    maximum_unit_events: int,
 ) -> tuple[SamplingUnit, ...]:
     """Groups events into the indivisible units a rung is drawn from.
 
@@ -28,7 +30,15 @@ def build_sampling_units(
     window. An attack event never lands in a benign session, or drawing that session would leak a
     label. That label-awareness is why the chunker cannot reuse this function and shares only
     `group_into_session_windows` with it.
+
+    A step or session longer than `maximum_unit_events` is cut, in time order, into consecutive
+    pieces of that many events, each a unit of its own. Real corpora hold steps of hundreds of
+    thousands of events (a directory scan) and sessions that never pause (a resolver), and a whole
+    one fits no rung, so a draw that meets it stops there. Cutting it lets a rung hold part of a
+    high-volume step within its budget, which is the down-sampling the protocol asks for.
     """
+    if maximum_unit_events < 1:
+        raise InvalidConfigurationError("a sampling unit must be allowed at least one event")
     key_fields = _resolve_key_fields(session_key_names)
     events_in_time_order = sorted(events, key=lambda event: (event.timestamp_utc, event.event_id))
 
@@ -41,21 +51,37 @@ def build_sampling_units(
             benign_events.append(event)
 
     attack_units = [
-        SamplingUnit(unit_id, UnitKind.LABELLED_ATTACK_STEP, tuple(event_ids))
+        piece
         for unit_id, event_ids in attack_steps.items()
+        for piece in _pieces(
+            unit_id, UnitKind.LABELLED_ATTACK_STEP, tuple(event_ids), maximum_unit_events
+        )
     ]
     benign_units = [
-        SamplingUnit(
-            unit_id=f"session:{'|'.join(_session_key_of(window[0], key_fields))}"
-            f"#{window[0].event_id}",
-            kind=UnitKind.BENIGN_SESSION,
-            event_ids=tuple(event.event_id for event in window),
-        )
+        piece
         for window in group_into_session_windows(
             benign_events, session_key_names, inactivity_split_minutes
         )
+        for piece in _pieces(
+            f"session:{'|'.join(_session_key_of(window[0], key_fields))}#{window[0].event_id}",
+            UnitKind.BENIGN_SESSION,
+            tuple(event.event_id for event in window),
+            maximum_unit_events,
+        )
     ]
     return tuple(sorted(attack_units + benign_units, key=lambda unit: unit.unit_id))
+
+
+def _pieces(
+    unit_id: str, kind: UnitKind, event_ids: tuple[str, ...], maximum_unit_events: int
+) -> list[SamplingUnit]:
+    """The unit whole when it fits, else its consecutive pieces named `<unit>~<position>`."""
+    if len(event_ids) <= maximum_unit_events:
+        return [SamplingUnit(unit_id, kind, event_ids)]
+    return [
+        SamplingUnit(f"{unit_id}~{position}", kind, event_ids[start : start + maximum_unit_events])
+        for position, start in enumerate(range(0, len(event_ids), maximum_unit_events))
+    ]
 
 
 def group_into_session_windows(

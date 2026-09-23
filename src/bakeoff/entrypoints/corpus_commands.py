@@ -7,6 +7,8 @@ import hashlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from bakeoff.adapters.archive_digest import archive_set_digest, matching_archives
+from bakeoff.adapters.corpora_file import CorpusManifestEntry
 from bakeoff.adapters.duckdb_parquet_event_store import DuckDbParquetEventStore
 from bakeoff.adapters.environment import resolve_data_root
 from bakeoff.adapters.query_record import read_query_file
@@ -17,7 +19,11 @@ from bakeoff.application.corpus_build import (
 )
 from bakeoff.application.ports import CorpusLoader, EventStore, TemplateMiner
 from bakeoff.domain.bedrock import bedrock_digest, bedrock_requirements
-from bakeoff.domain.errors import CorpusNotAvailableError, InvalidConfigurationError
+from bakeoff.domain.errors import (
+    ChecksumMismatchError,
+    CorpusNotAvailableError,
+    InvalidConfigurationError,
+)
 from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.entrypoints.compose import (
@@ -105,7 +111,28 @@ def _fetch(composition: Composition, arguments: argparse.Namespace) -> int:
     if entry.requires_registration:
         print(f"  registration {entry.registration_instructions}")
     print("this command never downloads; fetch the files by hand and place them at the path above")
+    _check_placed_archives(entry, destination)
     return 0
+
+
+def _check_placed_archives(entry: CorpusManifestEntry, destination: Path) -> None:
+    """Digests whatever archives are already placed: printed for pinning while the manifest says
+    pending, and refused when it differs from a pinned value, since a different archive yields
+    different events under the same identifiers."""
+    archives = matching_archives(destination, entry.archive_filter) if destination.is_dir() else ()
+    if not archives:
+        return
+    digest = archive_set_digest(archives)
+    print(f"placed: {len(archives)} archives, digest {digest}")
+    if not entry.is_digest_pinned:
+        print(f'pin it: set sha256 = "{digest}" under [corpora.{entry.key}] in config/corpora.toml')
+        return
+    if digest != entry.sha256:
+        raise ChecksumMismatchError(
+            f"{entry.key}: the placed archives digest to {digest}, but config/corpora.toml pins "
+            f"{entry.sha256}"
+        )
+    print("the placed archives match the pinned digest")
 
 
 def _build(composition: Composition, arguments: argparse.Namespace) -> int:

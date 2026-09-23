@@ -30,11 +30,16 @@ class ChecksumMismatchError(BakeoffError):
 
 
 class UnparseableRecordError(BakeoffError):
-    """A raw line does not match its loader's format, so it is refused rather than skipped."""
+    """A raw line does not match its loader's format. A labelled line is always refused, since
+    skipping it would lose a label; a loader may drop an unlabelled one only if it says why."""
 
 
 class DanglingLabelError(BakeoffError):
     """A label points at a file or line the corpus does not contain."""
+
+
+class UnknownAttackStepError(BakeoffError):
+    """A corpus label names no attack step the loader declares, so its step would be a guess."""
 
 
 class RungUnreachableError(BakeoffError):

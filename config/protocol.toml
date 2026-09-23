@@ -59,6 +59,11 @@ value = 1
 status = "frozen"
 source = "§4.2 design tension · keep >=1 event per labelled step of one run in the 1k bedrock, down-sample high-volume steps (scans) inside the budget, record per-step retention in the manifest"
 
+[corpus.maximum_events_per_sampling_unit]
+value = 25
+status = "frozen"
+source = "§4.2 design tension · down-sample high-volume steps inside the budget. A step or session longer than this is drawn as consecutive pieces of this many events; AIT-LDS holds single steps of 400k+ events and resolver sessions that never pause, and a whole one fits no rung. Equal to chunking.fixed_window_lines, so a piece is never longer than one fixed window [our inference]"
+
 [corpus.subsample_seed]
 value = 20260918
 status = "frozen"

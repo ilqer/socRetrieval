@@ -18,8 +18,8 @@ record_id = "zenodo:19483937"
 url = "https://zenodo.org/records/19483937"
 archive_filter = "*_no-pcaps.zip"
 licence = "CC-BY-NC-SA-4.0"
-compressed_bytes = 6_914_000_000
-sha256 = "pending"
+compressed_bytes = 6_444_190_699
+sha256 = "eee858164bc86f48028adb0dc436ce9ae47d891369a63890e1284385d5b1a7f1"
 requires_registration = false
 notes = "Eight testbeds without pcaps. The full set with pcaps is 137.1 GB and is not fetched. Superseded record for v2.0 is zenodo:5789064. Supports all three query classes directly."
 
