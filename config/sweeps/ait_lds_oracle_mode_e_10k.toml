@@ -1,0 +1,19 @@
+# Mode-E plan for verdict-step experiments on the oracle's evidence (C0) at the 10k rung, for the two
+# classes mode E can score. Read by `bakeoff run sweep` once, to close C0's one configuration with a
+# pinned selection, and then by `bakeoff run verdicts --selection` for each generator, prompt and
+# thinking setting tried.
+#
+# C0 hands the generator exactly the gold events, so what these runs vary is the verdict step alone:
+# at 1k, Qwen3-8B with thinking off and verdict-prompt-v2 called 8 of 10 attacks benign on C0's
+# evidence. The 10k rung has 127 POINT_LOOKUP and 73 PRECEDENT reporting queries, enough for the
+# paired tests to separate verdict settings where the 1k rung's 16 cases could not.
+
+corpus_id = "ait_lds"
+rung_sizes = [10000]
+query_classes = ["POINT_LOOKUP", "PRECEDENT"]
+
+[[arms]]
+arm_id = "c0_oracle"
+options = [
+  {  },
+]

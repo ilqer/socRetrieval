@@ -12,6 +12,7 @@ from bakeoff.adapters.sentence_transformers_models import (
     ENCODE_BATCH_PADDED_TOKENS,
     SentenceTransformerEmbeddingModel,
     batches_within_token_budget,
+    cut_width,
 )
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.domain.errors import InvalidConfigurationError
@@ -92,3 +93,13 @@ def test_the_embedding_model_refuses_an_empty_budget() -> None:
         SentenceTransformerEmbeddingModel(
             model_id="any", dimensions=4, clock=SystemClock(), encode_batch_padded_tokens=0
         )
+
+
+@pytest.mark.parametrize("model_id", ["Qwen/Qwen3-Embedding-0.6B", "Qwen/Qwen3-Embedding-4B"])
+def test_a_matryoshka_family_is_cut_to_the_protocols_width(model_id: str) -> None:
+    """Qwen3-Embedding-4B returns 2,560 dimensions and is trained to be read at 1,024."""
+    assert cut_width(model_id, 1024) == 1024
+
+
+def test_any_other_model_is_taken_whole_and_refused_if_it_is_the_wrong_width() -> None:
+    assert cut_width("BAAI/bge-m3", 1024) is None

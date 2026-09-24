@@ -1,97 +1,38 @@
-"""The two real generators, tested after (ARCHITECTURE section 13) against what they speak to.
+"""The real generators, tested after (ARCHITECTURE section 13) against what they speak to.
 
-The local server is a real HTTP server on the loopback address answering as an OpenAI-compatible
-endpoint would, so the request, the timeout and the reading of `usage` all run for real. The manual
-path is driven through a whole round: prompts written, replies pasted, replies read back.
+The served ones are put to a real HTTP server on the loopback address answering as an
+OpenAI-compatible endpoint would (`completion_server`), so the request, the timeout and the reading
+of `usage` all run for real; the two-call one is answered its notes and its verdict in turn. The
+manual path is driven through a whole round: prompts written, replies pasted, replies read back.
 """
 
 from __future__ import annotations
 
 import json
-import threading
-from collections.abc import Iterator, Mapping
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import math
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from bakeoff.adapters.local_server_generator import LocalServerGenerator
 from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator, case_id_of
+from bakeoff.adapters.notes_then_verdict_generator import NotesThenVerdictGenerator
 from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
 from bakeoff.domain.errors import (
     AwaitingManualResponseError,
     GeneratorUnavailableError,
     VerdictSchemaViolationError,
 )
-from bakeoff.domain.prompts import Prompt
+from bakeoff.domain.prompts import Prompt, event_notes_prompt, prompt_with_event_notes
 from bakeoff.domain.verdicts import VerdictClassification
+from completion_server import REPLY, CompletionServer, completion_saying
 from fake_token_counter import FakeTokenCounter
 from query_builders import make_query
 from stepping_clock import SteppingClock
 
-REPLY = json.dumps(
-    {
-        "classification": "benign",
-        "confidence": 0.4,
-        "cited_event_ids": [],
-        "answer_set": [],
-        "rationale": "nothing here answers it",
-        "has_abstained": True,
-    }
-)
 PROMPT = Prompt(system_text="rules", user_text="Question: which address?")
-
-
-class CompletionServer:
-    """Answers every POST with the completion it is told to, and keeps what it was sent."""
-
-    def __init__(self) -> None:
-        self.completion: Mapping[str, object] = {
-            "model": "qwen3-8b",
-            "choices": [
-                {
-                    "message": {"role": "assistant", "content": REPLY},
-                    "finish_reason": "stop",
-                }
-            ],
-            "usage": {"prompt_tokens": 321, "completion_tokens": 45},
-        }
-        self.requests: list[dict[str, object]] = []
-        self.status = 200
-        self.raw_response: bytes | None = None
-        """Written in place of an answer before the connection is closed, when set: a server
-        that dies partway through replying."""
-        server = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:  # noqa: N802 - the name http.server calls
-                length = int(self.headers["Content-Length"])
-                server.requests.append(
-                    {"path": self.path, "body": json.loads(self.rfile.read(length))}
-                )
-                if server.raw_response is not None:
-                    self.wfile.write(server.raw_response)
-                    return
-                body = json.dumps(server.completion).encode("utf-8")
-                self.send_response(server.status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *_arguments: object) -> None:
-                """Silent: the suite's output is the suite's."""
-
-        self._http = HTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self._http.server_address[1]}"
-        self._thread = threading.Thread(
-            target=self._http.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-        )
-        self._thread.start()
-
-    def close(self) -> None:
-        self._http.shutdown()
-        self._http.server_close()
 
 
 @pytest.fixture
@@ -101,18 +42,19 @@ def completion_server() -> Iterator[CompletionServer]:
     server.close()
 
 
-def local_generator(url: str, reasoning_effort: str | None = None) -> LocalServerGenerator:
-    return LocalServerGenerator(
-        LocalServerOptions(
-            base_url=url,
-            model="qwen3-8b",
-            temperature=0.0,
-            max_output_tokens=4000,
-            timeout_seconds=5.0,
-            reasoning_effort=reasoning_effort,
-        ),
-        SteppingClock(),
+def served_options(url: str, reasoning_effort: str | None = None) -> LocalServerOptions:
+    return LocalServerOptions(
+        base_url=url,
+        model="qwen3-8b",
+        temperature=0.0,
+        max_output_tokens=4000,
+        timeout_seconds=5.0,
+        reasoning_effort=reasoning_effort,
     )
+
+
+def local_generator(url: str, reasoning_effort: str | None = None) -> LocalServerGenerator:
+    return LocalServerGenerator(served_options(url, reasoning_effort), SteppingClock())
 
 
 def test_the_local_server_is_sent_the_prompt_at_the_protocols_settings(
@@ -315,3 +257,222 @@ def test_no_reasoning_effort_sends_none_and_leaves_the_servers_default(
     (request,) = completion_server.requests
     assert isinstance(request["body"], dict)
     assert "reasoning_effort" not in request["body"]
+
+
+# ---- two calls a case: notes on the events, then the verdict ----------------------------------
+
+
+NOTES = "- [e2] carol logged on from 10.0.0.9 after four failed attempts"
+NOTES_TAKEN = completion_saying(NOTES, prompt_tokens=100, completion_tokens=30)
+
+
+def two_stage_generator(url: str, reasoning_effort: str | None = None) -> NotesThenVerdictGenerator:
+    return NotesThenVerdictGenerator(served_options(url, reasoning_effort), SteppingClock())
+
+
+def test_two_stages_take_notes_then_put_them_to_the_verdict_call(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.replies_in_turn = [NOTES_TAKEN]
+
+    result = two_stage_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    notes_call, verdict_call = completion_server.request_bodies()
+    notes_prompt = event_notes_prompt(PROMPT)
+    assert notes_call["messages"] == [
+        {"role": "system", "content": notes_prompt.system_text},
+        {"role": "user", "content": PROMPT.user_text},
+    ]
+    assert verdict_call["messages"] == [
+        {"role": "system", "content": PROMPT.system_text},
+        {"role": "user", "content": prompt_with_event_notes(PROMPT, NOTES).user_text},
+    ]
+    assert result.verdict.has_abstained is True
+    assert {call["temperature"] for call in (notes_call, verdict_call)} == {0.0}
+
+
+def test_two_stages_cost_both_calls(completion_server: CompletionServer) -> None:
+    """Cost is additive (ARCHITECTURE 20): each call's own usage, and each call's wall clock."""
+    completion_server.replies_in_turn = [NOTES_TAKEN]
+
+    result = two_stage_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert (result.input_token_count, result.output_token_count) == (100 + 321, 30 + 45)
+    assert result.generation_latency_ms == pytest.approx(250.0 + 250.0)
+    assert result.provider == "local-server"
+
+
+def test_two_stages_are_a_model_identity_of_their_own(completion_server: CompletionServer) -> None:
+    """The identity enters the config hash, so a two-call run never pools with a one-call run."""
+    completion_server.replies_in_turn = [NOTES_TAKEN]
+    generator = two_stage_generator(completion_server.url, "none")
+
+    result = generator.generate(make_query("PL-1"), PROMPT)
+
+    assert result.model_version == generator.model_version
+    assert generator.model_version == (
+        "qwen3-8b reasoning_effort=none verdict_stages=2 notes=event-notes-v1"
+    )
+    assert generator.model_version != local_generator(completion_server.url, "none").model_version
+
+
+def test_notes_the_server_cut_off_are_refused_before_the_verdict_call(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.replies_in_turn = [
+        completion_saying(NOTES, completion_tokens=4000, finish_reason="length")
+    ]
+
+    with pytest.raises(VerdictSchemaViolationError, match="PL-1: the server ended the notes"):
+        two_stage_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert len(completion_server.requests) == 1
+
+
+def test_a_verdict_refused_after_its_notes_says_what_the_notes_cost(
+    completion_server: CompletionServer,
+) -> None:
+    """The run scores it as the case's unreadable reply, and adds the notes' cost to it."""
+    completion_server.replies_in_turn = [NOTES_TAKEN, completion_saying("It is malicious.")]
+
+    with pytest.raises(VerdictSchemaViolationError, match="PL-1") as refused:
+        two_stage_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert refused.value.earlier_input_token_count == 100
+    assert refused.value.earlier_output_token_count == 30
+
+
+def test_notes_reach_the_verdict_call_without_their_reasoning_block(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.replies_in_turn = [
+        completion_saying(f"<think>which events?</think>\n{NOTES}")
+    ]
+
+    two_stage_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    _, verdict_call = completion_server.request_bodies()
+    assert verdict_call["messages"] == [
+        {"role": "system", "content": PROMPT.system_text},
+        {"role": "user", "content": prompt_with_event_notes(PROMPT, NOTES).user_text},
+    ]
+
+
+# ---- P(malicious) from the server's token log probabilities -----------------------------------
+
+
+VALUE_START = REPLY.index('"benign"') + 1
+REPLY_TOKENS = (REPLY[:VALUE_START], "ben", "ign", REPLY[VALUE_START + len("benign") :])
+"""`REPLY` as a server's tokens, the label's first token on its own."""
+CHANCES_AT_THE_LABEL = {"ben": 0.7, "mal": 0.25, "un": 0.05}
+
+
+def with_logprobs(
+    completion: Mapping[str, object], pieces: Sequence[str], listed_at: int
+) -> dict[str, object]:
+    """`completion` with `choices[0].logprobs` as the OpenAI API shapes it: each piece written
+    for sure, except at `listed_at`, where `CHANCES_AT_THE_LABEL` are listed."""
+    content = []
+    for index, piece in enumerate(pieces):
+        listed = CHANCES_AT_THE_LABEL if index == listed_at else {piece: 1.0}
+        content.append(
+            {
+                "token": piece,
+                "logprob": math.log(listed[piece]),
+                "bytes": list(piece.encode("utf-8")),
+                "top_logprobs": [
+                    {"token": token, "logprob": math.log(chance), "bytes": []}
+                    for token, chance in listed.items()
+                ],
+            }
+        )
+    choices = completion["choices"]
+    assert isinstance(choices, list)
+    return {**completion, "choices": [{**choices[0], "logprobs": {"content": content}}]}
+
+
+def asking_generator(url: str) -> LocalServerGenerator:
+    return LocalServerGenerator(replace(served_options(url), top_logprobs=5), SteppingClock())
+
+
+def test_log_probabilities_are_asked_for_only_when_the_run_asks(
+    completion_server: CompletionServer,
+) -> None:
+    """A run that does not ask sends what every run sent before."""
+    local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+    asking_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    plain_call, asking_call = completion_server.request_bodies()
+    assert not {"logprobs", "top_logprobs"} & set(plain_call)
+    assert (asking_call["logprobs"], asking_call["top_logprobs"]) == (True, 5)
+    assert {key: value for key, value in asking_call.items() if "logprobs" not in key} == plain_call
+
+
+def test_the_malicious_probability_is_read_at_the_label_and_changes_nothing_else(
+    completion_server: CompletionServer,
+) -> None:
+    assert "".join(REPLY_TOKENS) == REPLY
+    completion_server.replies_in_turn = [
+        with_logprobs(completion_server.completion, REPLY_TOKENS, 1)
+    ]
+
+    asked = asking_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+    plain = local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert asked.malicious_probability == pytest.approx(0.25 / (0.25 + 0.7))
+    assert replace(asked, malicious_probability=None) == plain
+    assert asked.verdict.classification is VerdictClassification.BENIGN
+
+
+def test_a_server_that_sends_no_log_probabilities_leaves_the_probability_out(
+    completion_server: CompletionServer,
+) -> None:
+    result = asking_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert result.malicious_probability is None
+    assert result.verdict.has_abstained is True
+
+
+@pytest.mark.parametrize(
+    "logprobs",
+    [
+        {"content": [{"token": "ben"}]},
+        {"content": [{"token": "ben", "logprob": -0.1, "top_logprobs": [{"logprob": -0.1}]}]},
+        {"content": "ben"},
+        [],
+    ],
+    ids=["no logprob", "an alternative with no token", "content not a list", "not an object"],
+)
+def test_log_probabilities_in_a_shape_not_known_are_left_out_and_the_reply_still_read(
+    completion_server: CompletionServer, logprobs: object
+) -> None:
+    """They are an extra the verdict never rests on, so they never fail a reply."""
+    choices = completion_server.completion["choices"]
+    assert isinstance(choices, list)
+    completion_server.completion = {
+        **completion_server.completion,
+        "choices": [{**choices[0], "logprobs": logprobs}],
+    }
+
+    result = asking_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert result.malicious_probability is None
+    assert result.verdict.has_abstained is True
+
+
+def test_two_stages_ask_for_log_probabilities_at_the_verdict_call_alone(
+    completion_server: CompletionServer,
+) -> None:
+    """The label is written in the verdict call, so only that call is asked."""
+    completion_server.replies_in_turn = [NOTES_TAKEN]
+    completion_server.completion = with_logprobs(completion_server.completion, REPLY_TOKENS, 1)
+    generator = NotesThenVerdictGenerator(
+        replace(served_options(completion_server.url), top_logprobs=5), SteppingClock()
+    )
+
+    result = generator.generate(make_query("PL-1"), PROMPT)
+
+    notes_call, verdict_call = completion_server.request_bodies()
+    assert "logprobs" not in notes_call
+    assert verdict_call["logprobs"] is True
+    assert result.malicious_probability == pytest.approx(0.25 / 0.95)

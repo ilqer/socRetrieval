@@ -67,7 +67,23 @@ class BedrockMissingAtMinimumRungError(BakeoffError):
 
 
 class VerdictSchemaViolationError(BakeoffError):
-    """A generator returned output that is not a valid verdict."""
+    """A generator returned output that is not a valid verdict.
+
+    A generator that asks its model more than once for a case says what the calls before the
+    refused reply cost: the case paid for them whatever the reply was, and cost is additive
+    (ARCHITECTURE 20). A generator that asks once has nothing to add.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        earlier_input_token_count: int = 0,
+        earlier_output_token_count: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.earlier_input_token_count = earlier_input_token_count
+        self.earlier_output_token_count = earlier_output_token_count
 
 
 class ConfigHashMismatchError(BakeoffError):

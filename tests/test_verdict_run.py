@@ -9,7 +9,7 @@ Three point lookups on the reporting side: carol's is malicious (gold e2), alice
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -19,8 +19,11 @@ import pytest
 from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
 from bakeoff.adapters.in_memory_generation_trail import InMemoryGenerationTrail
 from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
+from bakeoff.adapters.local_server_generator import LocalServerGenerator
 from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator
+from bakeoff.adapters.notes_then_verdict_generator import NotesThenVerdictGenerator
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
+from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
 from bakeoff.adapters.oracle_arm import build_oracle_arm
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, ArmFactory, register_arm
@@ -35,7 +38,15 @@ from bakeoff.domain.errors import (
     VerdictSchemaViolationError,
 )
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
-from bakeoff.domain.prompts import PROMPT_TEMPLATE_ID, TRUNCATION_MARKER, AnswerVocabulary, Prompt
+from bakeoff.domain.prompts import (
+    DEFAULT_PROMPT_TEMPLATE,
+    PROMPT_TEMPLATE_ID,
+    RATIONALE_FIRST_PROMPT_TEMPLATE,
+    TRUNCATION_MARKER,
+    AnswerVocabulary,
+    Prompt,
+    PromptTemplate,
+)
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.query_split import QuerySplit, SplitRole
@@ -45,6 +56,7 @@ from bakeoff.domain.sweep_plan import ArmSweep, ClosedSelection, SelectedConfigu
 from bakeoff.domain.verdict_scoring import CaseScorer, GeneratedCase
 from bakeoff.domain.verdicts import GenerationResult, TokenPrices, VerdictClassification
 from bakeoff.entrypoints.compose import Composition
+from completion_server import CompletionServer, completion_saying
 from event_builders import make_event
 from fake_agent_model import COST_PER_CALL
 from fake_embedding_model import FakeEmbeddingModel
@@ -52,6 +64,7 @@ from fake_generator import FakeGenerator
 from fake_reranker import FakeReranker
 from fake_token_counter import FakeTokenCounter
 from query_builders import equals_predicate, make_query
+from stepping_clock import SteppingClock
 
 CORPUS_ID = "fixture"
 RUNG_SIZE = 12
@@ -255,6 +268,7 @@ def verdict_run(
     trail: GenerationTrail | None = None,
     queries: tuple[EvaluationQuery, ...] = QUERIES,
     earlier_cases: tuple[GeneratedCase, ...] = (),
+    prompt_template: PromptTemplate = DEFAULT_PROMPT_TEMPLATE,
 ) -> VerdictRun:
     store = InMemoryEventStore()
     store.write(SLICE, EVENTS)
@@ -285,6 +299,7 @@ def verdict_run(
             prices=TokenPrices.free(),
             cases_per_cell=None,
             earlier_cases=earlier_cases,
+            prompt_template=prompt_template,
         )
     )
 
@@ -352,6 +367,61 @@ def test_evidence_is_cut_at_the_class_top_k_and_shown_in_time_order(
     assert shown == ["e1", "e2", "e3", "e4"]
     assert TRUNCATION_MARKER in first
     assert "word699" not in first
+
+
+@pytest.mark.usefixtures("arms")
+def test_a_run_in_another_template_names_it_in_every_row_and_hashes_apart(
+    composition: Composition,
+) -> None:
+    """v3 is its own configuration: a table that pooled it with v2 would measure two prompts."""
+    default_sink, rationale_first_sink = InMemoryResultSink(), InMemoryResultSink()
+    generator = FakeGenerator()
+
+    verdict_run(composition, FakeGenerator(), default_sink).run(PLAN, selection_of())
+    verdict_run(
+        composition,
+        generator,
+        rationale_first_sink,
+        prompt_template=RATIONALE_FIRST_PROMPT_TEMPLATE,
+    ).run(PLAN, selection_of())
+
+    rows = rationale_first_sink.verdict_rows_of(TABLE)
+    case_rows = rationale_first_sink.case_outcome_rows_of(TABLE)
+    assert {row["prompt_template_id"] for row in [*rows, *case_rows]} == {"verdict-prompt-v3"}
+    default_hashes = {row["config_hash"] for row in default_sink.verdict_rows_of(TABLE)}
+    assert default_hashes.isdisjoint(row["config_hash"] for row in rows)
+    assert all(
+        prompt.system_text.endswith("rationale first and classification last.")
+        for prompt in generator.prompts
+    )
+
+
+@pytest.mark.usefixtures("arms")
+def test_a_trail_kept_in_one_template_is_never_reused_in_another(composition: Composition) -> None:
+    """Both halves of the reuse key move: the config hash names the template, and the prompt
+    digest reads the text the template wrote."""
+    default_trail, rationale_first_trail = InMemoryGenerationTrail(), InMemoryGenerationTrail()
+    verdict_run(composition, FakeGenerator(), InMemoryResultSink(), trail=default_trail).run(
+        PLAN, selection_of()
+    )
+    generator = ScriptedGenerator()
+
+    outcome = verdict_run(
+        composition,
+        generator,
+        InMemoryResultSink(),
+        trail=rationale_first_trail,
+        earlier_cases=tuple(default_trail.generated),
+        prompt_template=RATIONALE_FIRST_PROMPT_TEMPLATE,
+    ).run(PLAN, selection_of())
+
+    assert (generator.call_count, outcome.reused_case_count) == (6, 0)
+    for default_case, rationale_first_case in zip(
+        default_trail.generated, rationale_first_trail.generated, strict=True
+    ):
+        assert default_case.query_id == rationale_first_case.query_id
+        assert default_case.config_hash != rationale_first_case.config_hash
+        assert default_case.prompt_digest != rationale_first_case.prompt_digest
 
 
 # ---- selection: which arms may run without one ---------------------------------------------------
@@ -481,6 +551,40 @@ def test_an_unreadable_reply_is_scored_as_its_case_and_the_run_goes_on(
     assert "no JSON object" in unreadable[0].generation.verdict.rationale
 
 
+class RefusedAfterNotesGenerator(FakeGenerator):
+    """A two-call generator whose verdict reply always fails the schema, after notes that cost
+    `NOTES_COST` tokens in and out."""
+
+    NOTES_COST = (100, 30)
+
+    def generate(self, query: EvaluationQuery, prompt: Prompt) -> GenerationResult:
+        self.prompts.append(prompt)
+        earlier_input, earlier_output = self.NOTES_COST
+        raise VerdictSchemaViolationError(
+            f"{query.query_id}: the reply holds no JSON object",
+            earlier_input_token_count=earlier_input,
+            earlier_output_token_count=earlier_output,
+        )
+
+
+@pytest.mark.usefixtures("arms")
+def test_an_unreadable_reply_counts_what_the_calls_before_it_cost(
+    composition: Composition,
+) -> None:
+    """Cost is additive (ARCHITECTURE 20): the notes were paid for whatever the verdict call
+    returned, so the refused case carries them beside the prompt the run counts itself."""
+    generator = RefusedAfterNotesGenerator()
+    trail = InMemoryGenerationTrail()
+
+    verdict_run(composition, generator, InMemoryResultSink(), trail=trail).run(PLAN, selection_of())
+
+    notes_input, notes_output = RefusedAfterNotesGenerator.NOTES_COST
+    for prompt, refused in zip(generator.prompts, trail.generated, strict=True):
+        assert refused.is_unreadable_reply
+        assert refused.generation.input_token_count == len(prompt.full_text.split()) + notes_input
+        assert refused.generation.output_token_count == notes_output
+
+
 @pytest.mark.usefixtures("arms")
 def test_every_case_reaches_the_trail_as_it_is_answered(composition: Composition) -> None:
     trail = InMemoryGenerationTrail()
@@ -581,6 +685,83 @@ def test_a_case_generated_under_another_configuration_is_generated_again(
     )
 
     assert generator.call_count == 6
+
+
+# ---- P(malicious), where the server gave it ----------------------------------------------------
+
+
+class ProbabilityReportingGenerator(FakeGenerator):
+    """`FakeGenerator`'s replies, each with the probability a server's log probabilities gave."""
+
+    def generate(self, query: EvaluationQuery, prompt: Prompt) -> GenerationResult:
+        return replace(super().generate(query, prompt), malicious_probability=0.25)
+
+
+@pytest.mark.usefixtures("arms")
+def test_a_malicious_probability_is_one_more_per_case_column_and_changes_nothing_else(
+    composition: Composition,
+) -> None:
+    """The verdict, its rates and every other per-case value are what they are without it."""
+    plain_sink, reporting_sink = InMemoryResultSink(), InMemoryResultSink()
+
+    verdict_run(composition, FakeGenerator(), plain_sink).run(PLAN, selection_of())
+    verdict_run(composition, ProbabilityReportingGenerator(), reporting_sink).run(
+        PLAN, selection_of()
+    )
+
+    assert reporting_sink.verdict_rows_of(TABLE) == plain_sink.verdict_rows_of(TABLE)
+    reported = reporting_sink.case_outcome_rows_of(TABLE)
+    plain = plain_sink.case_outcome_rows_of(TABLE)
+    assert {row["malicious_probability"] for row in reported} == {0.25}
+    assert {row["malicious_probability"] for row in plain} == {None}
+    assert [{**row, "malicious_probability": None} for row in reported] == list(plain)
+
+
+# ---- two calls a case, notes first -----------------------------------------------------------
+
+
+@pytest.fixture
+def completion_server() -> Iterator[CompletionServer]:
+    server = CompletionServer()
+    yield server
+    server.close()
+
+
+def served_options(url: str) -> LocalServerOptions:
+    return LocalServerOptions(
+        base_url=url, model="qwen3-8b", temperature=0.0, max_output_tokens=4000, timeout_seconds=5.0
+    )
+
+
+@pytest.mark.usefixtures("arms")
+def test_two_calls_a_case_are_one_generation_costing_both_and_hashed_apart(
+    composition: Composition, completion_server: CompletionServer
+) -> None:
+    """Each of the six cases is asked for notes and then for its verdict, which abstains."""
+    notes = completion_saying("- [e2] carol", prompt_tokens=100, completion_tokens=30)
+    completion_server.replies_in_turn = [notes, completion_server.completion] * 6
+    two_call_sink, one_call_sink = InMemoryResultSink(), InMemoryResultSink()
+    options = served_options(completion_server.url)
+
+    verdict_run(
+        composition, NotesThenVerdictGenerator(options, SteppingClock()), two_call_sink
+    ).run(PLAN, selection_of())
+    verdict_run(composition, LocalServerGenerator(options, SteppingClock()), one_call_sink).run(
+        PLAN, selection_of()
+    )
+
+    assert len(completion_server.requests) == 6 * 2 + 6
+    rows = two_call_sink.verdict_rows_of(TABLE)
+    assert {row["generator_model_version"] for row in rows} == {
+        "local-server:qwen3-8b reasoning_effort=server-default verdict_stages=2 "
+        "notes=event-notes-v1"
+    }
+    one_call_hashes = {row["config_hash"] for row in one_call_sink.verdict_rows_of(TABLE)}
+    assert one_call_hashes.isdisjoint(row["config_hash"] for row in rows)
+    case_rows = two_call_sink.case_outcome_rows_of(TABLE)
+    assert {row["input_token_count"] for row in case_rows} == {100 + 321}
+    assert {row["output_token_count"] for row in case_rows} == {30 + 45}
+    assert [number_in(row, "gpu_seconds") for row in case_rows] == pytest.approx([0.5] * 6)
 
 
 # ---- an agent's loop is part of its case -----------------------------------------------------

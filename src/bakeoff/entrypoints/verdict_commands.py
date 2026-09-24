@@ -12,6 +12,15 @@ and nothing is committed until every case has one.
 the resolution order of ARCHITECTURE 7): a class none of whose cells can be scored, CHAIN on
 AIT-LDS, is left out by name rather than by editing the plan the selection was pinned to.
 
+`--prompt-template` chooses the verdict prompt's wording (`domain/prompts.py`), verdict-prompt-v2
+unless it is named. Its id is recorded in every verdict row and enters each config hash, so runs
+in two wordings never pool and a trail kept in one is never reused in another.
+`--verdict-stages 2` puts each case to the served model twice, notes on the events first and the
+verdict second (`notes_then_verdict_generator`); the served model's recorded identity says so.
+`--malicious-probability` asks the served model for its token log probabilities and records how
+likely it held `malicious` where it wrote its label, per case in `verdict_per_case/`; the verdicts
+and every other column are read as before.
+
 Every case answered is written to `<run_id>.progress.jsonl` beside the run and narrated on stderr
 (`generation_trail_file`). A run the server walked out on says so and names its trail;
 `--resume-from <trail>` then answers every case whose configuration and prompt are unchanged from
@@ -33,6 +42,7 @@ from bakeoff.adapters.closed_selection_file import (
     require_selection_closed_on,
 )
 from bakeoff.adapters.generation_trail_file import GenerationTrailFile, read_generation_trail
+from bakeoff.adapters.malicious_probability import TOP_LOGPROBS_ASKED_FOR
 from bakeoff.adapters.parquet_result_sink import ParquetResultSink
 from bakeoff.adapters.query_split_file import read_query_split
 from bakeoff.adapters.sweep_plan_file import read_sweep_plan
@@ -46,6 +56,7 @@ from bakeoff.domain.errors import (
     GeneratorUnavailableError,
     InvalidConfigurationError,
 )
+from bakeoff.domain.prompts import PROMPT_TEMPLATE_ID, PROMPT_TEMPLATES
 from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.sweep_plan import ClosedSelection, SweepPlan
@@ -57,6 +68,8 @@ from bakeoff.entrypoints.compose import (
     GENERATOR_CHOICES,
     LOCAL_SERVER_URL_VARIABLE,
     MANUAL_TRANSCRIPT,
+    ONE_VERDICT_STAGE,
+    VERDICT_STAGE_CHOICES,
     Composition,
     GeneratorChoice,
     arm_dependencies,
@@ -118,6 +131,30 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
         default=None,
         help="sent to the served model (none turns Qwen3's thinking off) and recorded in its "
         "identity; default: the server's own",
+    )
+    verdicts.add_argument(
+        "--prompt-template",
+        choices=tuple(PROMPT_TEMPLATES),
+        default=PROMPT_TEMPLATE_ID,
+        help="the verdict prompt's wording, recorded and hashed with the run: v3 asks for the "
+        "rationale first and the classification last, v4 adds a triage definition of malicious; "
+        f"default: {PROMPT_TEMPLATE_ID}",
+    )
+    verdicts.add_argument(
+        "--verdict-stages",
+        type=int,
+        choices=VERDICT_STAGE_CHOICES,
+        default=ONE_VERDICT_STAGE,
+        help="2 asks the served model what each event it would cite shows, then for the verdict "
+        "with those notes; recorded in the model's identity, and both calls are counted in the "
+        f"case's cost; default: {ONE_VERDICT_STAGE}",
+    )
+    verdicts.add_argument(
+        "--malicious-probability",
+        action="store_true",
+        help="ask the served model for token log probabilities (logprobs, top_logprobs "
+        f"{TOP_LOGPROBS_ASKED_FOR}) and record P(malicious) at its label in verdict_per_case; "
+        "the verdicts are read as before",
     )
     verdicts.add_argument("--transcript-directory", type=Path, default=None)
     verdicts.add_argument("--cases-per-batch", type=int, default=DEFAULT_CASES_PER_BATCH)
@@ -202,6 +239,8 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             transcript_directory=arguments.transcript_directory,
             cases_per_batch=arguments.cases_per_batch,
             reasoning_effort=arguments.reasoning_effort,
+            verdict_stages=arguments.verdict_stages,
+            asks_for_malicious_probability=arguments.malicious_probability,
         ),
         token_counter,
     )
@@ -233,6 +272,7 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             prices=TokenPrices.free(),
             cases_per_cell=arguments.cases_per_cell,
             earlier_cases=earlier_cases,
+            prompt_template=PROMPT_TEMPLATES[arguments.prompt_template],
         )
     )
     try:

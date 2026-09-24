@@ -319,6 +319,7 @@ def _score_case(case: AnsweredCase, request: ScoringRequest) -> CaseOutcome:
         gpu_seconds=case.gpu_seconds,
         step_recall=_step_recall(case, gold) if is_chain and is_answerable else None,
         order_agreement_tau=_order_agreement(step_order),
+        malicious_probability=case.generation.malicious_probability,
     )
 
 

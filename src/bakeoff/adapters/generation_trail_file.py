@@ -53,6 +53,7 @@ class GenerationTrailFile:
             "generation_latency_ms": generation.generation_latency_ms,
             "provider": generation.provider,
             "model_version": generation.model_version,
+            "malicious_probability": generation.malicious_probability,
             "answered_count": case.answered_count,
             "planned_count": case.planned_count,
             "recorded_at_utc": self._clock.now_utc().isoformat(),
@@ -137,6 +138,7 @@ def _read_case(line: str, path: Path, line_number: int) -> GeneratedCase:
                 generation_latency_ms=_number(record, "generation_latency_ms", where),
                 provider=_text(record, "provider", where),
                 model_version=_text(record, "model_version", where),
+                malicious_probability=_number_or_none(record, "malicious_probability", where),
             ),
             is_unreadable_reply=_flag(record, "is_unreadable_reply", where),
             answered_count=_integer(record, "answered_count", where),
@@ -179,6 +181,14 @@ def _number(record: Mapping[str, object], key: str, where: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise InvalidConfigurationError(f"{where}: {key} is required and must be a number")
     return float(value)
+
+
+def _number_or_none(record: Mapping[str, object], key: str, where: str) -> float | None:
+    """Absent from a trail written before the column existed, and null where the server gave no
+    log probabilities: both read as none."""
+    if record.get(key) is None:
+        return None
+    return _number(record, key, where)
 
 
 def _flag(record: Mapping[str, object], key: str, where: str) -> bool:

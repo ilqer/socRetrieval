@@ -1,0 +1,60 @@
+# Mode-R sweep plan for A7, the template-signature arm, on AIT-LDS at the 10k and 100k rungs, for
+# PRECEDENT and POINT_LOOKUP. Read by `bakeoff run sweep --plan`. Its own plan rather than a line
+# in `ait_lds_mode_r.toml`, because a pinned selection is a digest of its plan and that one's
+# selection is closed. It is part of the research record (protocol
+# `sweep.record_configurations_tried`): selection happens on the tuning split by
+# `sweep.selection_metric`, and the reporting split is read once, with `--report`, after selection
+# is closed (ARCHITECTURE.md section 16.1).
+#
+# A7 queries by example: the anchor event and its session window, as Drain3 templates, against
+# every document of the rung by TF-IDF cosine. It never reads the question's text, which is why it
+# is aimed at PRECEDENT; POINT_LOOKUP is planned beside it to show what the example alone finds
+# when the question is a predicate. PRECEDENT starts at 10k (QUERY-AUTHORING.md section 4), and
+# CHAIN is not planned.
+#
+# Extent follows the cost table of ARCHITECTURE.md section 16: A7 builds no model and embeds
+# nothing, so each configuration is a CPU pass of seconds over the rung. The grid is the full
+# cross of the arm's four options, twenty-four configurations:
+#
+#   chunk_unit          normalised_event, entity_session_window, fixed_25_line_window
+#   example_scope       anchor_event, anchor_session_window
+#   include_parameters  false, true
+#   exclude             nothing, anchor_session_window
+#
+# Not planned here, deliberately:
+# - `exclude = "anchor_host"`. The arm offers it, and the gold rule rules it out on this corpus: a
+#   precedent is an attack event of any other run (`precedent_gold`), and the eight testbeds name
+#   their hosts alike, so leaving out the anchor's host leaves out the precedents on it too.
+
+corpus_id = "ait_lds"
+rung_sizes = [10000, 100000]
+query_classes = ["POINT_LOOKUP", "PRECEDENT"]
+
+[[arms]]
+arm_id = "a7_template_signature"
+options = [
+  { chunk_unit = "normalised_event", example_scope = "anchor_event", include_parameters = false, exclude = "nothing" },
+  { chunk_unit = "normalised_event", example_scope = "anchor_event", include_parameters = false, exclude = "anchor_session_window" },
+  { chunk_unit = "normalised_event", example_scope = "anchor_event", include_parameters = true, exclude = "nothing" },
+  { chunk_unit = "normalised_event", example_scope = "anchor_event", include_parameters = true, exclude = "anchor_session_window" },
+  { chunk_unit = "normalised_event", example_scope = "anchor_session_window", include_parameters = false, exclude = "nothing" },
+  { chunk_unit = "normalised_event", example_scope = "anchor_session_window", include_parameters = false, exclude = "anchor_session_window" },
+  { chunk_unit = "normalised_event", example_scope = "anchor_session_window", include_parameters = true, exclude = "nothing" },
+  { chunk_unit = "normalised_event", example_scope = "anchor_session_window", include_parameters = true, exclude = "anchor_session_window" },
+  { chunk_unit = "entity_session_window", example_scope = "anchor_event", include_parameters = false, exclude = "nothing" },
+  { chunk_unit = "entity_session_window", example_scope = "anchor_event", include_parameters = false, exclude = "anchor_session_window" },
+  { chunk_unit = "entity_session_window", example_scope = "anchor_event", include_parameters = true, exclude = "nothing" },
+  { chunk_unit = "entity_session_window", example_scope = "anchor_event", include_parameters = true, exclude = "anchor_session_window" },
+  { chunk_unit = "entity_session_window", example_scope = "anchor_session_window", include_parameters = false, exclude = "nothing" },
+  { chunk_unit = "entity_session_window", example_scope = "anchor_session_window", include_parameters = false, exclude = "anchor_session_window" },
+  { chunk_unit = "entity_session_window", example_scope = "anchor_session_window", include_parameters = true, exclude = "nothing" },
+  { chunk_unit = "entity_session_window", example_scope = "anchor_session_window", include_parameters = true, exclude = "anchor_session_window" },
+  { chunk_unit = "fixed_25_line_window", example_scope = "anchor_event", include_parameters = false, exclude = "nothing" },
+  { chunk_unit = "fixed_25_line_window", example_scope = "anchor_event", include_parameters = false, exclude = "anchor_session_window" },
+  { chunk_unit = "fixed_25_line_window", example_scope = "anchor_event", include_parameters = true, exclude = "nothing" },
+  { chunk_unit = "fixed_25_line_window", example_scope = "anchor_event", include_parameters = true, exclude = "anchor_session_window" },
+  { chunk_unit = "fixed_25_line_window", example_scope = "anchor_session_window", include_parameters = false, exclude = "nothing" },
+  { chunk_unit = "fixed_25_line_window", example_scope = "anchor_session_window", include_parameters = false, exclude = "anchor_session_window" },
+  { chunk_unit = "fixed_25_line_window", example_scope = "anchor_session_window", include_parameters = true, exclude = "nothing" },
+  { chunk_unit = "fixed_25_line_window", example_scope = "anchor_session_window", include_parameters = true, exclude = "anchor_session_window" },
+]

@@ -170,7 +170,8 @@ def case_outcome_rows(
 
     A column that cannot be true of a case is null in that case's row rather than left out, so
     every row of a table has one shape; the chain columns are absent outside CHAIN, as they are
-    from the verdict row.
+    from the verdict row. `malicious_probability` is null wherever the server gave no log
+    probabilities, and is the mean of no verdict column.
     """
     cell = _verdict_cell_columns(run_configuration)
     is_chain = run_configuration.query_class is QueryClass.CHAIN
@@ -195,6 +196,7 @@ def _case_columns(outcome: CaseOutcome, *, is_chain: bool) -> dict[str, CaseOutc
         "input_token_count": outcome.input_token_count,
         "output_token_count": outcome.output_token_count,
         "gpu_seconds": outcome.gpu_seconds,
+        "malicious_probability": outcome.malicious_probability,
     }
     if is_chain:
         columns |= {

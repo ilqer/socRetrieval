@@ -73,14 +73,20 @@ def _refuse_an_abstention_that_answers(query_id: str, verdict: Verdict) -> None:
         )
 
 
-def _json_object_in(response: VerdictResponse) -> Mapping[str, object]:
-    text = _REASONING_BLOCK.sub("", response.raw_text)
+def reply_without_reasoning(query_id: str, raw_text: str) -> str:
+    """A reply with its closed reasoning blocks removed. One that opens a block it never closes is
+    refused: it was cut off while the model was still thinking, before it answered anything."""
+    text = _REASONING_BLOCK.sub("", raw_text)
     if _REASONING_BLOCK_OPENING in text:
         raise VerdictSchemaViolationError(
-            f"{response.query_id}: the reply opens a reasoning block it never closes, so it was "
+            f"{query_id}: the reply opens a reasoning block it never closes, so it was "
             "cut off before its answer"
         )
-    text = text.strip()
+    return text.strip()
+
+
+def _json_object_in(response: VerdictResponse) -> Mapping[str, object]:
+    text = reply_without_reasoning(response.query_id, response.raw_text)
     fenced = _FENCED_BLOCK.search(text)
     if fenced is not None:
         text = fenced.group(1).strip()

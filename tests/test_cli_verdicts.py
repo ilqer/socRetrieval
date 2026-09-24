@@ -19,9 +19,10 @@ import pyarrow.parquet as pq
 import pytest
 
 from bakeoff.adapters.agent_bm25_arm import build_agent_bm25_arm
+from bakeoff.adapters.notes_then_verdict_generator import NotesThenVerdictGenerator
 from bakeoff.adapters.sweep_progress_file import PROGRESS_SUFFIX
 from bakeoff.application.arm_registry import ArmDependencies, ArmFactory, register_arm
-from bakeoff.domain.errors import GeneratorUnavailableError
+from bakeoff.domain.errors import GeneratorUnavailableError, InvalidConfigurationError
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.prompts import Prompt
 from bakeoff.domain.protocol import ProtocolValue
@@ -30,10 +31,19 @@ from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult, Retrieved
 from bakeoff.domain.verdicts import GenerationResult
 from bakeoff.entrypoints import verdict_commands
 from bakeoff.entrypoints.cli import main
-from bakeoff.entrypoints.compose import arm_dependencies
+from bakeoff.entrypoints.compose import (
+    LOCAL_SERVER,
+    MANUAL_TRANSCRIPT,
+    Composition,
+    GeneratorChoice,
+    arm_dependencies,
+    new_generator,
+)
+from completion_server import CompletionServer
 from fake_agent_model import COST_PER_CALL, FakeAgentModel
 from fake_generator import FakeGenerator
 from fake_token_counter import FakeTokenCounter
+from query_builders import make_query
 
 ARM_ID = "a1_everything"
 WITHOUT_RANKED_LIST = "a0_long_context"
@@ -400,6 +410,147 @@ def test_a_served_run_writes_each_agent_loop_beside_the_verdicts_and_counts_its_
     assert [row["gpu_seconds"] for row in per_case] == pytest.approx(
         [0.001 + COST_PER_CALL.gpu_seconds] * len(per_case)
     )
+
+
+@pytest.mark.parametrize(
+    ("chosen", "template_id", "last_system_line"),
+    [
+        ((), "verdict-prompt-v2", '- "has_abstained": true or false; true when the events do not '
+         "answer the question"),
+        (("--prompt-template", "verdict-prompt-v3"), "verdict-prompt-v3",
+         "Write the keys in the order listed, rationale first and classification last."),
+        (("--prompt-template", "verdict-prompt-v4"), "verdict-prompt-v4",
+         "Write the keys in the order listed, rationale first and classification last."),
+    ],
+    ids=["default", "rationale first", "triage"],
+)  # fmt: skip
+def test_the_prompt_template_is_chosen_on_the_command_line_and_named_in_the_tables(
+    prepared: Prepared,
+    monkeypatch: pytest.MonkeyPatch,
+    chosen: tuple[str, ...],
+    template_id: str,
+    last_system_line: str,
+) -> None:
+    generator = served_by(monkeypatch, LeavingGenerator())
+
+    assert main(prepared.served("--selection", str(prepared.selection), *chosen)) == 0
+
+    (run,) = committed_runs(prepared.runs_root)
+    for directory in ("verdict", "verdict_per_case"):
+        rows = pq.read_table(run / directory / TABLE).to_pylist()
+        assert {row["prompt_template_id"] for row in rows} == {template_id}
+    assert {prompt.system_text.splitlines()[-1] for prompt in generator.prompts} == {
+        last_system_line
+    }
+
+
+@pytest.mark.parametrize(("chosen", "stages"), [((), 1), (("--verdict-stages", "2"), 2)])
+def test_the_verdict_stages_are_chosen_on_the_command_line(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, chosen: tuple[str, ...], stages: int
+) -> None:
+    choices: list[GeneratorChoice] = []
+
+    def generator_for(
+        _composition: Composition, choice: GeneratorChoice, _counter: FakeTokenCounter
+    ) -> FakeGenerator:
+        choices.append(choice)
+        return FakeGenerator()
+
+    monkeypatch.setattr(verdict_commands, "new_generator", generator_for)
+
+    assert main(prepared.served("--selection", str(prepared.selection), *chosen)) == 0
+
+    assert [choice.verdict_stages for choice in choices] == [stages]
+
+
+def choice_of(kind: str, verdict_stages: int, tmp_path: Path) -> GeneratorChoice:
+    return GeneratorChoice(
+        kind=kind,
+        model="qwen3-8b",
+        server_url="http://127.0.0.1:8080",
+        request_timeout_seconds=5.0,
+        transcript_directory=tmp_path,
+        cases_per_batch=10,
+        reasoning_effort="none",
+        verdict_stages=verdict_stages,
+    )
+
+
+def test_two_verdict_stages_are_served_by_the_notes_then_verdict_generator(
+    composition: Composition, tmp_path: Path
+) -> None:
+    generator = new_generator(composition, choice_of(LOCAL_SERVER, 2, tmp_path), FakeTokenCounter())
+
+    assert isinstance(generator, NotesThenVerdictGenerator)
+    assert generator.model_version.endswith("verdict_stages=2 notes=event-notes-v1")
+
+
+def test_two_verdict_stages_are_refused_on_the_manual_transcript_path(
+    composition: Composition, tmp_path: Path
+) -> None:
+    with pytest.raises(InvalidConfigurationError, match="one stage"):
+        new_generator(composition, choice_of(MANUAL_TRANSCRIPT, 2, tmp_path), FakeTokenCounter())
+
+
+@pytest.mark.parametrize(("chosen", "asks"), [((), False), (("--malicious-probability",), True)])
+def test_the_malicious_probability_is_asked_for_on_the_command_line_and_kept_per_case(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, chosen: tuple[str, ...], asks: bool
+) -> None:
+    """The column is there either way, null where nothing gave it, so every table has one shape."""
+    choices: list[GeneratorChoice] = []
+
+    def generator_for(
+        _composition: Composition, choice: GeneratorChoice, _counter: FakeTokenCounter
+    ) -> FakeGenerator:
+        choices.append(choice)
+        return FakeGenerator()
+
+    monkeypatch.setattr(verdict_commands, "new_generator", generator_for)
+
+    assert main(prepared.served("--selection", str(prepared.selection), *chosen)) == 0
+
+    assert [choice.asks_for_malicious_probability for choice in choices] == [asks]
+    (run,) = committed_runs(prepared.runs_root)
+    per_case = pq.read_table(run / "verdict_per_case" / TABLE).to_pylist()
+    assert {row["malicious_probability"] for row in per_case} == {None}
+
+
+def test_asking_for_the_malicious_probability_asks_the_server_for_log_probabilities(
+    composition: Composition, tmp_path: Path
+) -> None:
+    server = CompletionServer()
+    try:
+        choice = replace(
+            choice_of(LOCAL_SERVER, 1, tmp_path),
+            server_url=server.url,
+            asks_for_malicious_probability=True,
+        )
+        generator = new_generator(composition, choice, FakeTokenCounter())
+        generator.generate(make_query("PL-1"), Prompt(system_text="rules", user_text="Question"))
+    finally:
+        server.close()
+
+    (body,) = server.request_bodies()
+    assert (body["logprobs"], body["top_logprobs"]) == (True, 5)
+
+
+def test_a_malicious_probability_is_refused_on_the_manual_transcript_path(
+    composition: Composition, tmp_path: Path
+) -> None:
+    choice = replace(choice_of(MANUAL_TRANSCRIPT, 1, tmp_path), asks_for_malicious_probability=True)
+
+    with pytest.raises(InvalidConfigurationError, match="no token log probabilities"):
+        new_generator(composition, choice, FakeTokenCounter())
+
+
+def test_an_unknown_prompt_template_is_refused(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served("--prompt-template", "verdict-prompt-v9"))
+
+    assert refused.value.code == 2
+    assert "verdict-prompt-v3" in capsys.readouterr().err
 
 
 def test_an_unpinned_selection_is_read_only_when_that_is_asked_for(

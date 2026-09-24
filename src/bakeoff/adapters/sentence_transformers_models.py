@@ -35,6 +35,14 @@ asked for ~28 GiB on the 1k rung's session windows and died; four 8k-token docum
 shares the card with a served generator (mode E) passes a smaller budget: at 8,192 padded tokens
 batches of events or 25-line windows peak at 2.2 GiB instead of 5.3 GiB, and run no slower."""
 
+MATRYOSHKA_MODEL_PREFIXES: Final = ("Qwen/Qwen3-Embedding-",)
+"""Families trained so that a vector's leading dimensions are a vector on their own (MRL), which
+their model cards say of any width from 32 up. Only these are cut to `dense.vector_dimensions`:
+the protocol pins the width at 1,024, and Qwen3-Embedding-4B returns 2,560. Cutting any other
+model's vector would keep the first 1,024 numbers of something never trained to mean anything at
+that width, so another model of the wrong width is still refused as a wrong model. The index
+normalises every vector, so a cut vector needs no rescaling here."""
+
 PIECE_MARGIN_TOKENS: Final = 8
 """Headroom under the window when cutting pieces. A piece is cut as token ids and decoded back to
 text, and re-tokenising the decoded text can come out a few tokens longer than the cut."""
@@ -134,7 +142,9 @@ class SentenceTransformerEmbeddingModel:
 
     def _loaded(self) -> Any:
         if self._model is None:
-            self._model = _sentence_transformer(self._model_id)
+            self._model = _sentence_transformer(
+                self._model_id, truncate_dim=cut_width(self._model_id, self._dimensions)
+            )
         return self._model
 
 
@@ -184,12 +194,17 @@ def batches_within_token_budget(token_counts: Sequence[int], budget: int) -> lis
     return batches
 
 
-def _sentence_transformer(model_id: str) -> Any:
+def cut_width(model_id: str, dimensions: int) -> int | None:
+    """The width a model's vectors are cut to, or None to take them whole."""
+    return dimensions if model_id.startswith(MATRYOSHKA_MODEL_PREFIXES) else None
+
+
+def _sentence_transformer(model_id: str, truncate_dim: int | None) -> Any:
     try:
         from sentence_transformers import SentenceTransformer  # noqa: PLC0415
     except ImportError as absent:
         raise InvalidConfigurationError(MISSING_EXTRA) from absent
-    return SentenceTransformer(model_id)
+    return SentenceTransformer(model_id, truncate_dim=truncate_dim)
 
 
 def _cross_encoder(model_id: str) -> Any:
