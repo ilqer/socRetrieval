@@ -1,0 +1,319 @@
+# Mode-R sweep plan for AIT-LDS at the 10k and 100k rungs, extended: every arm and every option of
+# `ait_lds_mode_r.toml`, unchanged and in the same order, plus options the arms already read and no
+# plan had swept. A new file rather than an edit, because a closed selection is pinned to the digest
+# of the plan it was closed on (`closed_selection_file`), and the selection closed on
+# `ait_lds_mode_r.toml` has to stay readable against that plan. Read by `bakeoff run sweep --plan`.
+# It is part of the research record (protocol `sweep.record_configurations_tried`): what each arm
+# tried is written here, selection happens on the tuning split by `sweep.selection_metric`, and the
+# reporting split is read once, with `--report`, after selection is closed (ARCHITECTURE.md section
+# 16.1). The 1k rung and the embedding-model choice keep their own plans, for the reasons the
+# original gives.
+#
+# Every addition comes after the configurations its arm already had. Selection breaks a tie towards
+# the configuration listed first, so an addition takes a cell from the original's winner only by
+# beating it, never by tying it. The original's options are copied unchanged, and so are their
+# config hashes: `run sweep --resume-from` a trail of `ait_lds_mode_r.toml` taken under the same
+# code and protocol reuses those measurements and measures only the additions.
+#
+# Added, per rung x class cell (six cells; configurations per cell before -> after):
+# - A4 with Qwen3-Reranker-0.6B, the protocol's own `rerank.model`, beside bge-reranker-v2-m3. It
+#   was never swept because it is a causal model with no classification head, which
+#   sentence-transformers' CrossEncoder cannot run. `adapters/qwen3_reranker.py` scores it from its
+#   "yes"/"no" logits, and `new_reranker` in `entrypoints/compose.py` routes any `rerank_model`
+#   naming the Qwen3-Reranker family to that adapter. Its weights are in the local Hugging Face
+#   cache. Both fusions on single events: +2.
+# - A4 on `fixed_25_line_window` and `entity_session_window` beside its protocol unit, single
+#   events. A2's PRECEDENT winner reads 25-line windows, and A4 had only ever reranked events. Both
+#   rerankers x both fusions x the two window units: +8. So A4 goes 2 -> 12 (+10).
+# - A2 and A3 at `template_use = "template_plus_params"` and `"template_only"`, the two rungs of the
+#   P5 ladder that replace the raw line. A1 sweeps the whole ladder; the dense arms had only run
+#   `raw`, the protocol's reading of `template_mining.index_use`. Both arms read the option: each
+#   builds its `RenderProfile` from `template_use` (`adapters/dense_arm.py`,
+#   `adapters/hybrid_arms.py`). Every existing configuration again at each of the two: A2 16 -> 48
+#   (+32), A3 24 -> 72 (+48). A4 reads it too and stays at `raw`. `raw_plus_template` is not in
+#   this plan.
+# A1 (56), C0 and the two C3 baselines (1 each) are unchanged. Per cell 101 -> 191 (+90), so a
+# selection pass takes 1,146 tuning measurements instead of 606. Reporting is still one
+# configuration per arm per cell, 42 in all.
+#
+# Cost, from the 606-measurement pass of the original on the PC (RTX 5070 Ti, 2.3 h of tuning):
+# - A2's template rungs are new corpus embedding passes, one per unit x rendering x rung, each
+#   paid once per sweep process. Masking shortens the text: with the field block a template rung
+#   keeps about three quarters of the raw rung's tokens, a bare window a quarter to a half, and bare
+#   `template_only` events collapse to a few hundred distinct texts. About 1.7 h at 100k and
+#   10 min at 10k. A3 renders the fields-then-raw texts A2 has just embedded in the same cell, so
+#   its 48 add only fusion and BM25 time, about 0.4 h.
+# - A4 reranks the fused union of both legs' top 100, which can hold up to 200 documents. On
+#   events that took 1.3-2.6 s a query. A 25-line window rendered fields-then-raw averages 4,900
+#   Qwen3 tokens against an event's 200, and a session window 3,500 (10k) to 4,500 (100k) once cut
+#   to 8,192, so a window configuration reranks for roughly 35-55 s a query: about 2-2.5 h per
+#   configuration across the six cells, and 11-19 h for the eight. They are most of what this plan
+#   adds. On events RRF and the even convex mix tied in every cell of the original; if the window
+#   rows have to be cut, the convex half goes first.
+# - bge's CrossEncoder batches 32 pairs whatever their length, so on windows one batch can reach
+#   32 x 8,192 tokens in float32, eight times the default padded-token budget the embedding path
+#   and the Qwen3 reranker keep to (`ENCODE_BATCH_PADDED_TOKENS`), and the budget's environment
+#   override does not reach it. Watch the first window configuration's memory. Both rerankers read
+#   at most 8,192 tokens of a pair and cut the document's tail, so a session window longer than
+#   that is scored on its head.
+#
+# Option names are the ones the arms read (`k1`, `b`, `emit_subtokens`, `chunk_unit`,
+# `event_rendering`, `template_use`, `embedding_model`, `query_instruction_prefix`,
+# `long_document_handling`, `fusion_method`, `rrf_k`, `convex_dense_weight`, `rerank_model`); a knob
+# left out takes the protocol's value from config/protocol.toml. Model names are Hugging Face ids, because the
+# adapters hand them to sentence-transformers and transformers unchanged; `dense.vector_dimensions`
+# is frozen at 1024.
+#
+# Not planned here, deliberately:
+# - a0_long_context needs `context_window_tokens`, `prompt_overhead_tokens` and `generator_model`
+#   (the generator's tokeniser), which belong to the model and prompt template phase 6 will fix.
+# - The template-mining ablation is a second store slice: build it with
+#   `corpus build --template-mining none --queries ...` and run this same plan against it with
+#   `run sweep --template-mining none`. On that slice a template is its message, unmasked
+#   (`adapters/no_op_template_miner.py`).
+
+corpus_id = "ait_lds"
+rung_sizes = [10000, 100000]
+query_classes = ["POINT_LOOKUP", "PRECEDENT", "CHAIN"]
+
+# A1 BM25: the full lexical grid k1 x b x sub-token emission (32) on the protocol's rendering,
+# then the rendering grid chunk unit x field style x template use (24) at the protocol's k1/b.
+# Fifty-six configurations; each rendering variant re-tokenises once, each k1/b pair re-scores.
+[[arms]]
+arm_id = "a1_bm25"
+options = [
+  { k1 = 0.9, b = 0.3, emit_subtokens = false },
+  { k1 = 0.9, b = 0.3, emit_subtokens = true },
+  { k1 = 0.9, b = 0.5, emit_subtokens = false },
+  { k1 = 0.9, b = 0.5, emit_subtokens = true },
+  { k1 = 0.9, b = 0.75, emit_subtokens = false },
+  { k1 = 0.9, b = 0.75, emit_subtokens = true },
+  { k1 = 0.9, b = 1.0, emit_subtokens = false },
+  { k1 = 0.9, b = 1.0, emit_subtokens = true },
+  { k1 = 1.2, b = 0.3, emit_subtokens = false },
+  { k1 = 1.2, b = 0.3, emit_subtokens = true },
+  { k1 = 1.2, b = 0.5, emit_subtokens = false },
+  { k1 = 1.2, b = 0.5, emit_subtokens = true },
+  { k1 = 1.2, b = 0.75, emit_subtokens = false },
+  { k1 = 1.2, b = 0.75, emit_subtokens = true },
+  { k1 = 1.2, b = 1.0, emit_subtokens = false },
+  { k1 = 1.2, b = 1.0, emit_subtokens = true },
+  { k1 = 1.5, b = 0.3, emit_subtokens = false },
+  { k1 = 1.5, b = 0.3, emit_subtokens = true },
+  { k1 = 1.5, b = 0.5, emit_subtokens = false },
+  { k1 = 1.5, b = 0.5, emit_subtokens = true },
+  { k1 = 1.5, b = 0.75, emit_subtokens = false },
+  { k1 = 1.5, b = 0.75, emit_subtokens = true },
+  { k1 = 1.5, b = 1.0, emit_subtokens = false },
+  { k1 = 1.5, b = 1.0, emit_subtokens = true },
+  { k1 = 2.0, b = 0.3, emit_subtokens = false },
+  { k1 = 2.0, b = 0.3, emit_subtokens = true },
+  { k1 = 2.0, b = 0.5, emit_subtokens = false },
+  { k1 = 2.0, b = 0.5, emit_subtokens = true },
+  { k1 = 2.0, b = 0.75, emit_subtokens = false },
+  { k1 = 2.0, b = 0.75, emit_subtokens = true },
+  { k1 = 2.0, b = 1.0, emit_subtokens = false },
+  { k1 = 2.0, b = 1.0, emit_subtokens = true },
+  { chunk_unit = "normalised_event", event_rendering = "raw_only", template_use = "raw" },
+  { chunk_unit = "normalised_event", event_rendering = "raw_only", template_use = "raw_plus_template" },
+  { chunk_unit = "normalised_event", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { chunk_unit = "normalised_event", event_rendering = "raw_only", template_use = "template_only" },
+  { chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw", template_use = "raw" },
+  { chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw", template_use = "raw_plus_template" },
+  { chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+  { chunk_unit = "entity_session_window", event_rendering = "raw_only", template_use = "raw" },
+  { chunk_unit = "entity_session_window", event_rendering = "raw_only", template_use = "raw_plus_template" },
+  { chunk_unit = "entity_session_window", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { chunk_unit = "entity_session_window", event_rendering = "raw_only", template_use = "template_only" },
+  { chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", template_use = "raw" },
+  { chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", template_use = "raw_plus_template" },
+  { chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+  { chunk_unit = "fixed_25_line_window", event_rendering = "raw_only", template_use = "raw" },
+  { chunk_unit = "fixed_25_line_window", event_rendering = "raw_only", template_use = "raw_plus_template" },
+  { chunk_unit = "fixed_25_line_window", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { chunk_unit = "fixed_25_line_window", event_rendering = "raw_only", template_use = "template_only" },
+  { chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw", template_use = "raw" },
+  { chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw", template_use = "raw_plus_template" },
+  { chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+]
+# A2 dense: Qwen3-Embedding-0.6B held fixed; instruction prefix x chunk unit x field style, plus
+# `long_document_handling = "split_max"` for the session windows, the only unit with documents
+# past the model's 32,768-token window (protocol `dense.long_document_handling`, added 2026-09-24).
+# Those sixteen at the protocol's `raw` template use, then the same sixteen at
+# `template_plus_params` and at `template_only`: forty-eight configurations. Each distinct document
+# text is embedded once per sweep process.
+[[arms]]
+arm_id = "a2_dense"
+options = [
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "normalised_event", event_rendering = "raw_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "raw_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "fixed_25_line_window", event_rendering = "raw_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "normalised_event", event_rendering = "raw_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "raw_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "fixed_25_line_window", event_rendering = "raw_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "raw_only", long_document_handling = "split_max" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", long_document_handling = "split_max" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "raw_only", long_document_handling = "split_max" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", long_document_handling = "split_max" },
+  # The sixteen above again, in the same order, at template_plus_params and then at template_only.
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "normalised_event", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "fixed_25_line_window", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "normalised_event", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "fixed_25_line_window", event_rendering = "raw_only", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "raw_only", long_document_handling = "split_max", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", long_document_handling = "split_max", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "raw_only", long_document_handling = "split_max", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", long_document_handling = "split_max", template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "normalised_event", event_rendering = "raw_only", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "raw_only", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "fixed_25_line_window", event_rendering = "raw_only", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "normalised_event", event_rendering = "raw_only", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "normalised_event", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "raw_only", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "fixed_25_line_window", event_rendering = "raw_only", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "fixed_25_line_window", event_rendering = "normalised_fields_then_raw", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "raw_only", long_document_handling = "split_max", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", long_document_handling = "split_max", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "raw_only", long_document_handling = "split_max", template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false, chunk_unit = "entity_session_window", event_rendering = "normalised_fields_then_raw", long_document_handling = "split_max", template_use = "template_only" },
+]
+# A3 hybrid: the fusion grid (RRF k in 10/30/60; convex weight 0, .25, .5, .75, 1 - the ends
+# are pure BM25 and pure dense) crossed with the chunk unit, at `raw`, then again at
+# `template_plus_params` and at `template_only`: seventy-two configurations. Fusion runs on cached
+# ranked lists, and the dense leg's texts are the fields-then-raw ones A2 embedded in the cell.
+[[arms]]
+arm_id = "a3_hybrid"
+options = [
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 10 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 30 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 10 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 30 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 10 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 30 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0 },
+  # The twenty-four above again, in the same order, at template_plus_params and then at template_only.
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 10, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 30, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 60, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 10, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 30, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 60, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 10, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 30, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 60, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0, template_use = "template_plus_params" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 10, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 30, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "rrf", rrf_k = 60, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "normalised_event", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 10, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 30, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 60, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 10, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 30, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 60, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.0, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.25, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.75, template_use = "template_only" },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 1.0, template_use = "template_only" },
+]
+# A4 hybrid + reranker over the protocol's 100-candidate pool, fed by RRF (protocol default) and by
+# the even convex mix: bge-reranker-v2-m3 on single events as before, then Qwen3-Reranker-0.6B on
+# single events, then both rerankers on 25-line windows and on session windows. Twelve
+# configurations; the window rows cost most of this plan's GPU time (see the header).
+[[arms]]
+arm_id = "a4_rerank"
+options = [
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  # Qwen3-Reranker-0.6B on single events, then 25-line and session windows with each reranker.
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+]
+# C0 oracle: gold evidence handed through; the upper bound and the retrieval-failure attribution.
+[[arms]]
+arm_id = "c0_oracle"
+options = [
+  {  },
+]
+# C3 shortcut baselines: rank by time distance to the anchor, and by shared entity then time.
+[[arms]]
+arm_id = "c3_time_proximity"
+options = [
+  {  },
+]
+[[arms]]
+arm_id = "c3_same_entity"
+options = [
+  {  },
+]

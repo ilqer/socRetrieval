@@ -1,0 +1,45 @@
+# Embedding-model choice for AIT-LDS at the 10k rung: `ait_lds_embedding_model_1k.toml` one rung up.
+# The model is still chosen before the dense arms' own sweeps and then held fixed (ARCHITECTURE.md
+# section 16), but at 1k the choice rests on 6 POINT_LOOKUP tuning queries. At 10k POINT_LOOKUP has
+# 54 and PRECEDENT, authored from 10k up, has 31, so both classes choose here. CHAIN is left out:
+# it has 4 tuning queries at this rung, and the mode-R tables find it shortcut-solvable.
+#
+# Listed for now: Qwen3-Embedding-0.6B alone, the model the mode-R plans hold fixed, with and
+# without the query instruction. Its weights are in the local Hugging Face cache, and so are
+# bge-m3's, the 1k plan's other model, which can come back as two more rows with no download.
+# Four configurations in all, 2 per cell. One embedding pass of the 10k events at the protocol's
+# rendering took under a minute on the PC; the second row and the PRECEDENT cell reuse it.
+
+corpus_id = "ait_lds"
+rung_sizes = [10000]
+query_classes = ["POINT_LOOKUP", "PRECEDENT"]
+
+# A2 dense: model x instruction prefix, protocol rendering.
+[[arms]]
+arm_id = "a2_dense"
+options = [
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false },
+  # NEEDS A DOWNLOAD AND THE USER'S APPROVAL. None of these is in the local Hugging Face cache, and
+  # `run sweep` fetches a model's weights the first time an option names it, so a row is uncommented
+  # only once the user has approved that download. Each returns 1024 dimensions, the frozen
+  # `dense.vector_dimensions`, and loads through sentence-transformers without remote code. None is
+  # in the protocol's `dense.embedding_model` sweep set, so running one widens the candidate list,
+  # and the results should say so.
+  #
+  # The one instruction an arm can send is `domain/dense_queries.py`'s "Instruct: ...\nQuery: ",
+  # Qwen3-Embedding's format, and `query_instruction_prefix` only switches it on or off.
+  # - multilingual-e5-large-instruct is trained on that same Instruct/Query format for queries, with
+  #   nothing added to documents, so it runs with the prefix on.
+  # - snowflake-arctic-embed-l-v2.0 ("query: ") and mxbai-embed-large-v1 ("Represent this sentence
+  #   for searching relevant passages: ") expect prompts of their own, which no option can send.
+  #   Qwen's wording would be foreign to them, so they run with it off, on the bare query, which may
+  #   understate both.
+  # e5-instruct and mxbai read 512 tokens and arctic 8,192. Single events at the protocol's
+  # rendering average about 200 Qwen3 tokens and mostly fit in 512, but a model chosen here and
+  # held fixed would truncate most windows: a 25-line window rendered the same way averages about
+  # 4,900.
+  # { embedding_model = "Snowflake/snowflake-arctic-embed-l-v2.0", query_instruction_prefix = false },
+  # { embedding_model = "intfloat/multilingual-e5-large-instruct", query_instruction_prefix = true },
+  # { embedding_model = "mixedbread-ai/mxbai-embed-large-v1", query_instruction_prefix = false },
+]
