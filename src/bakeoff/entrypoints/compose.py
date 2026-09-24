@@ -37,6 +37,7 @@ from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
 from bakeoff.adapters.protocol_file import load_protocol_constants
 from bakeoff.adapters.qwen3_reranker import Qwen3Reranker
 from bakeoff.adapters.sentence_transformers_models import (
+    ENCODE_BATCH_PADDED_TOKENS,
     CrossEncoderReranker,
     SentenceTransformerEmbeddingModel,
 )
@@ -72,6 +73,7 @@ LOCAL_SERVER = "local-server"
 MANUAL_TRANSCRIPT = "manual-transcript"
 GENERATOR_CHOICES = (LOCAL_SERVER, MANUAL_TRANSCRIPT)
 LOCAL_SERVER_URL_VARIABLE = "BAKEOFF_LOCAL_SERVER_URL"
+ENCODE_BATCH_PADDED_TOKENS_VARIABLE = "BAKEOFF_ENCODE_BATCH_PADDED_TOKENS"
 DEFAULT_LOCAL_SERVER_URL = "http://127.0.0.1:8080"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 600.0
 QWEN3_RERANKER_FAMILY = "Qwen3-Reranker"
@@ -167,6 +169,24 @@ def reference_run_configuration(
     )
 
 
+def encode_batch_padded_tokens() -> int:
+    """How many padded tokens one embedding batch may hold on this machine.
+
+    A fact about the card, not about the run: batching changes memory, never the vectors, so it
+    stays out of the config hash. Mode E sets it lower (`BAKEOFF_ENCODE_BATCH_PADDED_TOKENS`)
+    because the served generator already holds most of the card.
+    """
+    from_environment = os.environ.get(ENCODE_BATCH_PADDED_TOKENS_VARIABLE, "").strip()
+    if not from_environment:
+        return ENCODE_BATCH_PADDED_TOKENS
+    if not from_environment.isdigit() or int(from_environment) < 1:
+        raise InvalidConfigurationError(
+            f"{ENCODE_BATCH_PADDED_TOKENS_VARIABLE} is {from_environment!r}; it takes a positive "
+            "whole number of padded tokens"
+        )
+    return int(from_environment)
+
+
 def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDependencies:
     """What every arm is handed, wired here so no arm discovers its own collaborators."""
 
@@ -195,6 +215,7 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
                     model_id=chosen,
                     dimensions=protocol.require_integer("dense.vector_dimensions"),
                     clock=composition.clock,
+                    encode_batch_padded_tokens=encode_batch_padded_tokens(),
                 )
             )
         return embedding_model_by_id[chosen]
