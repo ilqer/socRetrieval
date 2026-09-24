@@ -3,12 +3,13 @@
 The two rules this file exists to hold are the ones no number in the results table can reveal
 once they have been broken: a configuration chosen on the queries it is then reported on, and an
 arm that swept thousands of configurations compared against one that swept twelve as though they
-had the same number of chances.
+had the same number of chances. A third joins them for a sweep resumed from a trail: a score
+reused from one is a score of exactly what would have been measured, or it is not reused.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -32,7 +33,7 @@ from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.query_split import QuerySplit, SplitRole
 from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult, RetrievedEvidence
 from bakeoff.domain.retrieval_scoring import RankedListScorer
-from bakeoff.domain.sweep_plan import ArmSweep, ClosedSelection, SweepPlan
+from bakeoff.domain.sweep_plan import ArmSweep, ClosedSelection, RecordedMeasurement, SweepPlan
 from bakeoff.entrypoints.compose import Composition
 from event_builders import make_event
 from fake_embedding_model import FakeEmbeddingModel
@@ -504,3 +505,180 @@ def test_a_query_the_split_never_assigned_is_refused_before_anything_is_measured
 
     with pytest.raises(InvalidConfigurationError, match="q9"):
         sweep.select(plan_of(0))
+
+
+def trail_of_an_uninterrupted_sweep(
+    composition: Composition, plan: SweepPlan, *, is_reported: bool = False
+) -> InMemorySweepProgress:
+    """What a sweep that ran to the end put on its trail, which the tests below cut or alter."""
+    trail = InMemorySweepProgress()
+    sweep = RetrievalSweep(
+        dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink(), trail)
+    )
+    selection = sweep.select(plan)
+    if is_reported:
+        sweep.report(plan, selection)
+    return trail
+
+
+def recorded_on(trail: InMemorySweepProgress) -> tuple[RecordedMeasurement, ...]:
+    """What `read_sweep_trail` hands back from a file holding these measurements."""
+    return tuple(measured.recorded for measured in trail.measured)
+
+
+def resumed_from(
+    composition: Composition,
+    earlier: tuple[RecordedMeasurement, ...],
+    trail: InMemorySweepProgress | None = None,
+    sink: InMemoryResultSink | None = None,
+) -> RetrievalSweep:
+    dependencies = dependencies_of(
+        composition, split_of("q1", "q2"), InMemoryResultSink() if sink is None else sink, trail
+    )
+    return RetrievalSweep(replace(dependencies, earlier_measurements=earlier))
+
+
+def test_a_sweep_resumed_from_half_its_trail_measures_the_rest_and_closes_the_same(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    plan = plan_of(0, 1, 2, 3)
+    first_trail = InMemorySweepProgress()
+    uninterrupted = RetrievalSweep(
+        dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink(), first_trail)
+    ).select(plan)
+    built_before = len(arms_built.in_order)
+    second_trail = InMemorySweepProgress()
+
+    sweep = resumed_from(composition, recorded_on(first_trail)[:2], second_trail)
+
+    assert sweep.select(plan) == uninterrupted
+    assert len(arms_built.in_order) - built_before == 2
+    assert (sweep.reused_configuration_count, sweep.measured_configuration_count) == (2, 2)
+    # The new trail holds the whole selection, so it can be resumed from in its turn.
+    assert [measured.is_reused for measured in second_trail.measured] == [True, True, False, False]
+    assert [measured.measured_count for measured in second_trail.measured] == [1, 2, 3, 4]
+    assert [(earlier.reuse_key, earlier.metrics) for earlier in recorded_on(second_trail)] == [
+        (earlier.reuse_key, earlier.metrics) for earlier in recorded_on(first_trail)
+    ]
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_reused_measurement_keeps_the_costs_its_trail_recorded(composition: Composition) -> None:
+    """Index build time, index size and latency are what measuring the configuration took. The
+    nothing that reusing it took would read as an arm that costs nothing to build."""
+    plan = plan_of(0, 2)
+    earlier = recorded_on(trail_of_an_uninterrupted_sweep(composition, plan))[0]
+    costly = replace(
+        earlier,
+        metrics=replace(
+            earlier.metrics,
+            index_build_seconds=24.5,
+            index_size_bytes=40_800_256,
+            p50_latency_ms=32.0,
+            p95_latency_ms=125.0,
+        ),
+        measurement_seconds=34.5,
+    )
+    second_trail = InMemorySweepProgress()
+
+    resumed_from(composition, (costly,), second_trail).select(plan)
+
+    reused = second_trail.measured[0]
+    assert reused.is_reused
+    assert reused.metrics == costly.metrics
+    assert reused.measurement_seconds == 34.5
+
+
+ELSEWHERE: Mapping[str, Callable[[RecordedMeasurement], RecordedMeasurement]] = {
+    "another configuration": lambda earlier: replace(earlier, config_hash="f" * 64),
+    "another cell": lambda earlier: replace(
+        earlier, arm_cell_id=f"{CORPUS_ID}/CHAIN/{RUNG_SIZE}/{ARM_ID}"
+    ),
+    "the other side of the split": lambda earlier: replace(earlier, split_role=SplitRole.REPORTING),
+    "other queries or another build": lambda earlier: replace(earlier, cell_digest="0" * 64),
+}
+
+
+@pytest.mark.parametrize("moved", ELSEWHERE.values(), ids=list(ELSEWHERE))
+def test_a_measurement_that_differs_in_anything_that_determined_it_is_measured_again(
+    composition: Composition,
+    arms_built: ArmsTheSweepBuilt,
+    moved: Callable[[RecordedMeasurement], RecordedMeasurement],
+) -> None:
+    plan = plan_of(0, 2)
+    earlier = tuple(
+        moved(measurement)
+        for measurement in recorded_on(trail_of_an_uninterrupted_sweep(composition, plan))
+    )
+    built_before = len(arms_built.in_order)
+
+    sweep = resumed_from(composition, earlier)
+    sweep.select(plan)
+
+    assert len(arms_built.in_order) - built_before == 2
+    assert sweep.reused_configuration_count == 0
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_query_reauthored_under_the_identifier_it_had_is_measured_again(
+    composition: Composition,
+) -> None:
+    """Gold is cached on identifiers alone, which holds inside one process. Across two, a query
+    that asks something else is another measurement, and the cell digest holds each one in full."""
+    plan = plan_of(0, 2)
+    earlier = recorded_on(trail_of_an_uninterrupted_sweep(composition, plan))
+    dependencies = dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink())
+    reauthored = tuple(
+        replace(query, text="Where does alice show up?") if query.query_id == "q1" else query
+        for query in dependencies.queries
+    )
+    sweep = RetrievalSweep(replace(dependencies, queries=reauthored, earlier_measurements=earlier))
+
+    sweep.select(plan)
+
+    assert sweep.reused_configuration_count == 0
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_rung_built_again_under_another_manifest_is_measured_again(
+    composition: Composition,
+) -> None:
+    """Mode R leaves `rung_manifest_hash` unresolved, so a rung mined with Drain3 and one mined
+    without give a configuration one config hash. Only the cell digest tells the two apart."""
+    plan = plan_of(0, 2)
+    earlier = recorded_on(trail_of_an_uninterrupted_sweep(composition, plan))
+    second_trail = InMemorySweepProgress()
+    dependencies = dependencies_of(
+        composition, split_of("q1", "q2"), InMemoryResultSink(), second_trail
+    )
+    rebuilt = replace(dependencies.slice_by_rung_size[RUNG_SIZE], manifest_hash="def")
+    sweep = RetrievalSweep(
+        replace(dependencies, slice_by_rung_size={RUNG_SIZE: rebuilt}, earlier_measurements=earlier)
+    )
+
+    sweep.select(plan)
+
+    assert sweep.reused_configuration_count == 0
+    assert [measured.run_configuration.config_hash for measured in second_trail.measured] == [
+        measurement.config_hash for measurement in earlier
+    ]
+
+
+def test_reporting_is_measured_again_from_a_trail_that_holds_it(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    """A trail keeps each configuration's means but not what each query scored, and the per-query
+    table the paired tests read needs both."""
+    plan = plan_of(0, 2)
+    earlier = recorded_on(trail_of_an_uninterrupted_sweep(composition, plan, is_reported=True))
+    built_before = len(arms_built.in_order)
+    sink = InMemoryResultSink()
+
+    sweep = resumed_from(composition, earlier, sink=sink)
+    sweep.report(plan, sweep.select(plan))
+
+    assert {measurement.split_role for measurement in earlier} == set(SplitRole)
+    assert (sweep.reused_configuration_count, sweep.measured_configuration_count) == (2, 1)
+    assert len(arms_built.in_order) - built_before == 1
+    outcome_rows = sink.query_outcome_rows_of(f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}")
+    assert {row["query_id"] for row in outcome_rows} == {"q3", "q4"}

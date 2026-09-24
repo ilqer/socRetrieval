@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
 
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.events import NORMALISED_FIELD_NAMES, TIMESTAMP_FIELD_NAME
+from bakeoff.domain.hashing import canonical_digest
 from bakeoff.domain.instants import parse_zoned_instant
 from bakeoff.domain.verdicts import VerdictClassification
 
@@ -156,3 +158,20 @@ class EvaluationQuery:
     def cluster_id(self) -> str:
         """The unit the bootstrap resamples by: a seed and its paraphrases count once."""
         return self.provenance.seed_cluster_id or self.query_id
+
+
+def digest_of_queries(queries: Iterable[EvaluationQuery]) -> str:
+    """One digest for these queries in the order given, each with every field it has.
+
+    Every field rather than the identifier: a query re-authored under the identifier it had asks
+    something else and has other gold. The order too, because a mean is summed in it and the
+    per-query table is written in it.
+    """
+    return canonical_digest({"queries": [_digestible(query) for query in queries]})
+
+
+def _digestible(query: EvaluationQuery) -> dict[str, object]:
+    """Every field as plain data, the anchor's instant in the ISO form a digest can read."""
+    fields = asdict(query)
+    fields["anchor"] = {**fields["anchor"], "timestamp_utc": query.anchor.timestamp_utc.isoformat()}
+    return fields

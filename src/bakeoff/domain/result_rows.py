@@ -3,6 +3,9 @@
 The mappings a metric carries (`recall_at_k` and friends) become one column per depth, because a
 results table with a nested column is a table nothing can group by. Which columns exist follows
 from the query class, and a table holds exactly one class, so every row in a file has one shape.
+
+A sweep's progress trail keeps each measurement as its retrieval row, so the flattening is also
+read backwards (`retrieval_metrics_from_row`) when a sweep resumes from a trail.
 """
 
 from __future__ import annotations
@@ -10,10 +13,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Final
 
+from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.metrics import (
     CaseOutcome,
     ChainRetrievalMetrics,
     ChainVerdictMetrics,
+    ClassRetrievalMetrics,
     PointLookupRetrievalMetrics,
     PrecedentRetrievalMetrics,
     QueryOutcome,
@@ -70,6 +75,26 @@ def retrieval_result_row(
     }
     row |= retrieval_metric_columns(metrics)
     return row
+
+
+def retrieval_metrics_from_row(row: Mapping[str, ResultCell]) -> RetrievalMetrics:
+    """`retrieval_result_row` read backwards: the metrics a row was flattened from.
+
+    Every depth column returns to the mapping it came from and every number keeps the value it was
+    written with, so the row built again from these metrics is the row that was written. Columns
+    that are not metrics, a trail's own among them, are left alone.
+    """
+    query_class = QueryClass(_text_column(row, "query_class"))
+    return RetrievalMetrics(
+        query_class=query_class,
+        recall_at_k=_by_depth(row, "recall_at"),
+        per_class=_per_class_metrics_of(row, query_class),
+        null_score_margin=_number_column(row, "null_score_margin"),
+        p50_latency_ms=_number_column(row, "p50_latency_ms"),
+        p95_latency_ms=_number_column(row, "p95_latency_ms"),
+        index_build_seconds=_number_column(row, "index_build_seconds"),
+        index_size_bytes=_whole_number_column(row, "index_size_bytes"),
+    )
 
 
 def retrieval_metric_columns(metrics: RetrievalMetrics) -> Mapping[str, float]:
@@ -229,3 +254,61 @@ def _chain_columns(per_class: ChainRetrievalMetrics) -> Mapping[str, float]:
 
 def _at_depth(prefix: str, by_depth: Mapping[int, float]) -> dict[str, float]:
     return {f"{prefix}_{depth}": value for depth, value in sorted(by_depth.items())}
+
+
+def _per_class_metrics_of(
+    row: Mapping[str, ResultCell], query_class: QueryClass
+) -> ClassRetrievalMetrics:
+    if query_class is QueryClass.POINT_LOOKUP:
+        return PointLookupRetrievalMetrics(
+            hit_at_k=_by_depth(row, "hit_at"), mrr=_number_column(row, "mrr")
+        )
+    if query_class is QueryClass.PRECEDENT:
+        return PrecedentRetrievalMetrics(
+            ndcg_at_10=_number_column(row, "ndcg_at_10"),
+            incident_recall_at_10=_number_column(row, "incident_recall_at_10"),
+        )
+    return ChainRetrievalMetrics(
+        step_recall_at_k=_by_depth(row, "step_recall_at"),
+        all_steps_found_at_k=_by_depth(row, "all_steps_found_at"),
+    )
+
+
+def _by_depth(row: Mapping[str, ResultCell], prefix: str) -> dict[int, float]:
+    """`_at_depth` backwards: every `<prefix>_<depth>` column, keyed by its depth."""
+    by_depth: dict[int, float] = {}
+    for name in row:
+        depth = name.removeprefix(f"{prefix}_")
+        if name.startswith(f"{prefix}_") and depth.isdigit():
+            by_depth[int(depth)] = _number_column(row, name)
+    if not by_depth:
+        raise InvalidConfigurationError(f"the row has no {prefix}_<depth> column")
+    return by_depth
+
+
+def _column(row: Mapping[str, ResultCell], name: str) -> ResultCell:
+    try:
+        return row[name]
+    except KeyError as absent:
+        raise InvalidConfigurationError(f"the row has no {name} column") from absent
+
+
+def _text_column(row: Mapping[str, ResultCell], name: str) -> str:
+    value = _column(row, name)
+    if not isinstance(value, str):
+        raise InvalidConfigurationError(f"{name} is {value!r}, not text")
+    return value
+
+
+def _number_column(row: Mapping[str, ResultCell], name: str) -> float:
+    value = _column(row, name)
+    if isinstance(value, str):
+        raise InvalidConfigurationError(f"{name} is {value!r}, not a number")
+    return float(value)
+
+
+def _whole_number_column(row: Mapping[str, ResultCell], name: str) -> int:
+    value = _column(row, name)
+    if not isinstance(value, int):
+        raise InvalidConfigurationError(f"{name} is {value!r}, not a whole number")
+    return value

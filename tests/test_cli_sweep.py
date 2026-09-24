@@ -2,6 +2,8 @@
 
 The gate this file guards is the one the command exists for: selection reads the tuning split,
 reporting reads the other, and nothing reaches the results table that selection did not close on.
+A sweep resumed from a trail passes the same gate and closes, byte for byte, on what an
+uninterrupted one would have.
 """
 
 from __future__ import annotations
@@ -159,6 +161,22 @@ def _progress_lines(runs_root: Path) -> list[dict[str, object]]:
     return [json.loads(line) for line in trail.read_text(encoding="utf-8").splitlines()]
 
 
+def _second_runs_root(prepared: Mapping[str, Path]) -> Path:
+    """Run identifiers are the second a run started, and a test starts two within one."""
+    second_runs_root = prepared["runs_root"].parent / "second-runs"
+    second_runs_root.mkdir(exist_ok=True)
+    return second_runs_root
+
+
+def _tables_of(runs_root: Path) -> dict[str, bytes]:
+    """Every table the one run under this root committed, by its place in the run."""
+    (run,) = (path for path in runs_root.iterdir() if path.is_dir())
+    return {
+        table.relative_to(run).as_posix(): table.read_bytes()
+        for table in sorted(run.rglob("*.parquet"))
+    }
+
+
 def test_selecting_reports_one_configuration_per_arm_and_writes_no_results_table(
     prepared: Mapping[str, Path], plan_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -209,6 +227,38 @@ def test_a_sweep_that_crashes_keeps_every_configuration_it_finished_on_disk(
     assert [line["arm_options"] for line in lines] == [{"window_size": 2}, {"window_size": 10}]
     assert {(line["measured_count"], line["planned_count"]) for line in lines} == {(1, 3), (2, 3)}
     assert [path for path in prepared["runs_root"].iterdir() if path.is_dir()] == []
+
+
+def test_a_sweep_that_crashes_names_its_trail_and_a_rerun_resumes_from_it(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The plan mended and run again: the two configurations the crash left on the trail are the
+    same measurements under the mended plan, so only reporting is measured."""
+    crashing = tmp_path / "crashing.toml"
+    crashing.write_text(
+        "corpus_id = 'fixture'\nrung_sizes = [36]\nquery_classes = ['POINT_LOOKUP']\n\n"
+        f"[[arms]]\narm_id = '{ARM_ID}'\n"
+        "options = [{ window_size = 2 }, { window_size = 10 }, { window_size = -1 }]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="crashes mid-sweep"):
+        main(_sweep(prepared, crashing, "--report"))
+    (trail,) = prepared["runs_root"].glob(f"*{PROGRESS_SUFFIX}")
+    assert f"a rerun with --resume-from {trail}" in capsys.readouterr().err
+    second_runs_root = _second_runs_root(prepared)
+
+    resumed = _sweep(
+        prepared, plan_path, "--report", "--json",
+        "--resume-from", str(trail), "--runs-root", str(second_runs_root),
+    )  # fmt: skip
+    assert main(resumed) == 0
+
+    assert f"2 configurations reused from {trail}, 1 measured" in capsys.readouterr().err
+    assert [line["is_reused"] for line in _progress_lines(second_runs_root)] == [True, True, False]
+    assert "per_query/fixture__POINT_LOOKUP__36.parquet" in _tables_of(second_runs_root)
 
 
 def test_reporting_writes_one_table_for_the_cell_and_a_manifest_that_says_what_was_swept(
@@ -430,3 +480,84 @@ def test_a_selection_file_without_report_is_refused(
 
     assert refused.value.code == 2
     assert "--report" in capsys.readouterr().err
+
+
+def test_a_sweep_resumed_from_half_its_trail_selects_and_reports_byte_for_byte_the_same(
+    prepared: Mapping[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Five configurations, the trail cut after three and mid-line through the fourth, as a crash
+    cuts it. The resumed sweep reuses the three whole lines and measures everything else."""
+    plan = tmp_path / "five_configurations.toml"
+    plan.write_text(
+        "corpus_id = 'fixture'\nrung_sizes = [36]\nquery_classes = ['POINT_LOOKUP']\n\n"
+        f"[[arms]]\narm_id = '{ARM_ID}'\n"
+        "options = [{ window_size = 1 }, { window_size = 2 }, { window_size = 5 }, "
+        "{ window_size = 10 }, { window_size = 50 }]\n",
+        encoding="utf-8",
+    )
+    assert main(_sweep(prepared, plan, "--report", "--json")) == 0
+    uninterrupted = capsys.readouterr().out
+    (trail,) = prepared["runs_root"].glob(f"*{PROGRESS_SUFFIX}")
+    lines = trail.read_text(encoding="utf-8").splitlines(keepends=True)
+    cut = tmp_path / f"cut{PROGRESS_SUFFIX}"
+    cut.write_text("".join(lines[:3]) + lines[3][:60], encoding="utf-8", newline="\n")
+    second_runs_root = _second_runs_root(prepared)
+
+    resumed = _sweep(
+        prepared, plan, "--report", "--json",
+        "--resume-from", str(cut), "--runs-root", str(second_runs_root),
+    )  # fmt: skip
+    assert main(resumed) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == uninterrupted
+    assert _tables_of(second_runs_root) == _tables_of(prepared["runs_root"])
+    assert f"3 configurations reused from {cut}, 3 measured" in captured.err
+    assert [
+        (line["split_role"], line["is_reused"]) for line in _progress_lines(second_runs_root)
+    ] == [("tuning", True)] * 3 + [("tuning", False)] * 2 + [("reporting", False)]
+
+
+def test_resuming_while_reporting_a_closed_selection_again_is_refused(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--selection` measures nothing on the tuning split, which is all a trail can give back."""
+    selection = tmp_path / "selection.json"
+    _selected_to(prepared, plan_path, capsys, selection)
+    (trail,) = prepared["runs_root"].glob(f"*{PROGRESS_SUFFIX}")
+
+    with pytest.raises(SystemExit) as refused:
+        main(_report_again(prepared, plan_path, selection, "--resume-from", str(trail)))
+
+    assert refused.value.code == 2
+    assert "--resume-from reuses what selection measured" in capsys.readouterr().err
+
+
+def test_a_trail_written_before_trails_named_the_cell_digest_is_refused(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Nothing on such a trail says which queries a measurement read, so none of it is reused,
+    and saying so up front beats a sweep that quietly measures everything again."""
+    assert main(_sweep(prepared, plan_path)) == 0
+    older = tmp_path / f"older{PROGRESS_SUFFIX}"
+    older.write_text(
+        "".join(
+            json.dumps({key: value for key, value in line.items() if key != "cell_digest"}) + "\n"
+            for line in _progress_lines(prepared["runs_root"])
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as refused:
+        main(_sweep(prepared, plan_path, "--resume-from", str(older)))
+
+    assert refused.value.code == 2
+    assert "cannot be resumed from" in capsys.readouterr().err

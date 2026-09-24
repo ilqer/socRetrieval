@@ -297,7 +297,8 @@ class SweepProgress(Protocol):
     """Each measurement the moment it exists. Durable in production, in-memory in tests.
 
     Not the results table, which commits whole or not at all: this is what a sweep that dies after
-    hours keeps, every configuration it finished, in the order it finished them.
+    hours keeps, every configuration it finished, in the order it finished them, and what a rerun
+    is handed back (`run sweep --resume-from`) so selection does not measure them a second time.
     """
 
     def record_measured(self, measurement: MeasuredConfiguration) -> None: ...

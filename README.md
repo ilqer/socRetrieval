@@ -71,16 +71,20 @@ S=ground_truth/ait_lds_split.json; Q=ground_truth/ait_lds_queries.jsonl
 uv run bakeoff run sweep --corpus ait_lds --data-root <dir> --queries $Q --split $S \
     --plan config/sweeps/ait_lds_mode_r.toml --report --json > selection.json
 uv run bakeoff run sweep ... --report --selection selection.json   # report again, no reselection
+uv run bakeoff run sweep ... --report --json --resume-from <runs>/<run id>.progress.jsonl
 uv run bakeoff report tables --run-directory <runs>/<run id> --queries $Q --output tables.md
 ```
 
 Selection reads the tuning split and reporting reads the other, once, for the configurations
 selection closed on. Every configuration measured is appended to `<run id>.progress.jsonl` beside
-the run. A reported run holds `retrieval/` (the means) and `per_query/` (each query's value, which
-the paired tests read). `report tables` decides each cell among the retrieval arms (paired
-bootstrap or exact McNemar, Holm within the cell), lists the controls beside them, and marks a
-cell underpowered, with its minimum detectable difference, when the class has fewer seeds than
-the protocol's floor.
+the run. After a crash or a hang, `--resume-from` reuses each tuning measurement on that trail
+whose configuration, cell, split side and queries are unchanged, so selection closes on the same
+winners without measuring them again; reporting is measured again, since the trail keeps no
+per-query values. A reported run holds `retrieval/` (the means) and `per_query/` (each query's
+value, which the paired tests read). `report tables` decides each cell among the retrieval arms
+(paired bootstrap or exact McNemar, Holm within the cell), lists the controls beside them, and
+marks a cell underpowered, with its minimum detectable difference, when the class has fewer seeds
+than the protocol's floor.
 
 ## Mode E: verdicts
 
