@@ -7,6 +7,10 @@ comparison, which is worse than no table at all (ARCHITECTURE.md section 10).
 Each mode's means sit beside what each unit scored on its own, committed by the same rename:
 `per_query/` beside `retrieval/`, and `verdict_per_case/` beside `verdict/`. A mean with no
 per-unit values behind it is a number no paired test can check.
+
+`agent_transcripts/` sits beside them too: every call each case's agent loop made, one JSON line
+per case (`agent_transcript_lines`), which is how A5's `log_every_query` reaches the run. It is
+not a table, so it is kept as lines a person can read, and committed with the verdicts it explains.
 """
 
 from __future__ import annotations
@@ -20,6 +24,11 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
+from bakeoff.adapters.agent_transcript_lines import (
+    agent_transcript_file_name,
+    agent_transcript_line,
+)
+from bakeoff.domain.agents import AgentLoopLog
 from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWrittenError
 from bakeoff.domain.metrics import CaseOutcome, QueryOutcome, RetrievalMetrics, VerdictMetrics
 from bakeoff.domain.result_rows import (
@@ -39,6 +48,7 @@ RETRIEVAL_DIRECTORY = "retrieval"
 VERDICT_DIRECTORY = "verdict"
 PER_QUERY_DIRECTORY = "per_query"
 VERDICT_PER_CASE_DIRECTORY = "verdict_per_case"
+AGENT_TRANSCRIPT_DIRECTORY = "agent_transcripts"
 
 type _RowsByTable = Mapping[str, Sequence[Mapping[str, CaseOutcomeCell]]]
 
@@ -53,6 +63,7 @@ class ParquetResultSink:
         self._verdict_rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
         self._query_outcome_rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
         self._case_outcome_rows_by_table: dict[str, list[dict[str, CaseOutcomeCell]]] = {}
+        self._agent_transcript_lines_by_file: dict[str, list[str]] = {}
 
     def record_retrieval(
         self, run_configuration: RunConfiguration, metrics: RetrievalMetrics
@@ -80,6 +91,15 @@ class ParquetResultSink:
         rows = [dict(row) for row in case_outcome_rows(run_configuration, outcomes)]
         self._case_outcome_rows_by_table.setdefault(table, []).extend(rows)
 
+    def record_agent_loop_logs(
+        self, run_configuration: RunConfiguration, logs: Sequence[AgentLoopLog]
+    ) -> None:
+        """Kept as their lines from here on, so a long run holds each tool output abridged rather
+        than whole until it commits."""
+        lines = [agent_transcript_line(run_configuration, log) for log in logs]
+        file_name = agent_transcript_file_name(run_configuration)
+        self._agent_transcript_lines_by_file.setdefault(file_name, []).extend(lines)
+
     def commit(self) -> None:
         """Writes the manifest and every table into a temporary directory, then renames it.
 
@@ -98,6 +118,7 @@ class ParquetResultSink:
             _write_tables(staged / VERDICT_DIRECTORY, self._verdict_rows_by_table)
             _write_tables(staged / PER_QUERY_DIRECTORY, self._query_outcome_rows_by_table)
             _write_tables(staged / VERDICT_PER_CASE_DIRECTORY, self._case_outcome_rows_by_table)
+            _write_lines(staged / AGENT_TRANSCRIPT_DIRECTORY, self._agent_transcript_lines_by_file)
             staged.replace(self._destination)
         finally:
             _clear(staged)
@@ -113,9 +134,21 @@ def _write_tables(directory: Path, rows_by_table: _RowsByTable) -> None:
         _write_parquet(rows, directory / f"{table}.parquet")
 
 
+def _write_lines(directory: Path, lines_by_file: Mapping[str, Sequence[str]]) -> None:
+    """As `_write_tables`: a run with no agent loop in it leaves no directory."""
+    if not lines_by_file:
+        return
+    directory.mkdir()
+    for file_name, lines in sorted(lines_by_file.items()):
+        _write_text_durably(directory / file_name, "".join(f"{line}\n" for line in lines))
+
+
 def _write_manifest(destination: Path, manifest: RunManifest) -> None:
     payload = asdict(manifest) | {"started_at_utc": manifest.started_at_utc.isoformat()}
-    text = json.dumps(payload, indent=2, sort_keys=True)
+    _write_text_durably(destination, json.dumps(payload, indent=2, sort_keys=True))
+
+
+def _write_text_durably(destination: Path, text: str) -> None:
     destination.write_text(text, encoding="utf-8", newline="\n")
     with destination.open("r+b") as handle:  # Windows flushes only a handle open for writing
         os.fsync(handle.fileno())

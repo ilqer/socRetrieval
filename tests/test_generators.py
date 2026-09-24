@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Iterator, Mapping
-from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -28,6 +27,7 @@ from bakeoff.domain.prompts import Prompt
 from bakeoff.domain.verdicts import VerdictClassification
 from fake_token_counter import FakeTokenCounter
 from query_builders import make_query
+from stepping_clock import SteppingClock
 
 REPLY = json.dumps(
     {
@@ -99,20 +99,6 @@ def completion_server() -> Iterator[CompletionServer]:
     server = CompletionServer()
     yield server
     server.close()
-
-
-class SteppingClock:
-    """A quarter of a second passes between any two readings."""
-
-    def __init__(self) -> None:
-        self._seconds = 100.0
-
-    def now_utc(self) -> datetime:
-        return datetime(2026, 9, 24, tzinfo=UTC)
-
-    def monotonic_seconds(self) -> float:
-        self._seconds += 0.25
-        return self._seconds
 
 
 def local_generator(url: str, reasoning_effort: str | None = None) -> LocalServerGenerator:

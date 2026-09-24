@@ -17,7 +17,7 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
-from bakeoff.domain.agents import AgentTranscript, ToolCall
+from bakeoff.domain.agents import AgentLoopLog, AgentReply, AgentTranscript
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent, TemplateAssignment
 from bakeoff.domain.metrics import (
     CaseOutcome,
@@ -172,12 +172,15 @@ class TokenCounter(Protocol):
 
 class AgentModel(Protocol):
     """The model inside A5 and A6: shown the question, the tools and every call so far, it names
-    the next call. A local server on the box, a scripted fake in the suite (ARCHITECTURE 6.3)."""
+    the next call. A local server on the box, a scripted fake in the suite (ARCHITECTURE 6.3).
+
+    Each reply carries what asking cost, as a generation does: the loop's calls are part of what a
+    case costs, and only the model's server can count them."""
 
     @property
     def model_id(self) -> str: ...
 
-    def next_call(self, transcript: AgentTranscript) -> ToolCall: ...
+    def next_call(self, transcript: AgentTranscript) -> AgentReply: ...
 
 
 class Retriever(Protocol):
@@ -309,6 +312,14 @@ class ResultSink(Protocol):
     ) -> None:
         """What each mode-E case scored, beside the verdict means: protocol 4.6 decides a verdict
         cell by exact McNemar on each case's false-negative outcome, which a mean cannot give."""
+        ...
+
+    def record_agent_loop_logs(
+        self, run_configuration: RunConfiguration, logs: Sequence[AgentLoopLog]
+    ) -> None:
+        """Every call each case's agent loop made, beside the verdicts it led to
+        (`arms.a5_text_to_query.log_every_query`): without it, a verdict reached on no evidence
+        says nothing about why."""
         ...
 
     def commit(self) -> None: ...

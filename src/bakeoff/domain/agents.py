@@ -9,14 +9,19 @@ calls `finish`, the call budget runs out, or the next call would not fit the mod
 The conversation is written here rather than in the served model's adapter for the reason the
 verdict prompt is written in `prompts.py`: an arm counts it against the window and the adapter
 sends it, and two copies would let the count describe a conversation nobody sent.
+
+Each loop is also kept whole (`AgentLoopLog`): every call, what it returned, what asking the model
+for it cost, and why the loop stopped. A case's cost is every call it made to the served model,
+the loop's as well as the verdict's, and the log is where the loop's is counted.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Final, Literal
 
 from bakeoff.domain.errors import InvalidConfigurationError
@@ -88,6 +93,88 @@ class AgentMessage:
 
     role: AgentRole
     content: str
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCost:
+    """What asking the served model cost, in the two currencies a verdict table counts: the tokens
+    it read and wrote, and the seconds it held the card for (ARCHITECTURE 20)."""
+
+    input_token_count: int
+    output_token_count: int
+    gpu_seconds: float
+    """The call's wall clock: a local model owns the device for the whole call."""
+
+    @classmethod
+    def total_of(cls, costs: Iterable[ModelCost]) -> ModelCost:
+        """Every one of `costs` added up: cost is additive, where latency is an experience."""
+        counted = tuple(costs)
+        return cls(
+            input_token_count=sum(cost.input_token_count for cost in counted),
+            output_token_count=sum(cost.output_token_count for cost in counted),
+            gpu_seconds=sum(cost.gpu_seconds for cost in counted),
+        )
+
+
+NO_MODEL_COST: Final = ModelCost(input_token_count=0, output_token_count=0, gpu_seconds=0.0)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentReply:
+    """The call the agent model named, and what asking it for the call cost."""
+
+    call: ToolCall
+    cost: ModelCost
+
+
+class LoopStop(Enum):
+    """Why an agent loop handed over what it did."""
+
+    FINISHED = "finished"
+    """The agent called `finish` and the arm accepted it."""
+    CALL_BUDGET_SPENT = "call_budget_spent"
+    """Every call the budget allows was made without an accepted `finish`."""
+    WINDOW_FULL = "window_full"
+    """The next call would not have fit the model's window; handed over as if the budget ran out."""
+
+
+@dataclass(frozen=True, slots=True)
+class LoggedCall:
+    """One call of an agent loop as a run keeps it."""
+
+    call: ToolCall
+    tool_output: str | None
+    """What the tool returned, a refusal or an error included; the model was shown it unless the
+    loop ended on this call. None for a `finish` that returns nothing, as A6's does."""
+    cost: ModelCost | None
+    """What asking the model for this call cost. None for a call the arm made itself, which asked
+    no model: A6's forced first search."""
+
+
+@dataclass(frozen=True, slots=True)
+class AgentLoopLog:
+    """Everything one query's agent loop did: each call, what it returned and cost, why the loop
+    stopped, and what the arm handed over and refused.
+
+    What `arms.a5_text_to_query.log_every_query` asks a run to keep, kept for A6 as well: a verdict
+    reached on no evidence says nothing about why without it. Carried on the retrieval it
+    explains, and written into the mode-E run beside the verdicts.
+    """
+
+    query_id: str
+    question: str
+    calls: tuple[LoggedCall, ...]
+    stopped_because: LoopStop
+    handed_over_event_ids: tuple[str, ...]
+    refused_event_ids: tuple[str, ...]
+    """What the agent chose that the arm would not hand over: ids A6 was never shown, and ids
+    A5's query made up that the rung does not hold. Counted, so that an agent copying ids wrongly
+    shows as that rather than as an arm that found nothing."""
+
+    @property
+    def model_cost(self) -> ModelCost:
+        """Every call the loop asked the model for, added up."""
+        return ModelCost.total_of(call.cost for call in self.calls if call.cost is not None)
 
 
 def finish_tool(argument_name: str, argument_meaning: str) -> ToolSpecification:

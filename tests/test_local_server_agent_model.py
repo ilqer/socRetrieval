@@ -22,6 +22,7 @@ from bakeoff.domain.agents import (
     UNREADABLE_CALL,
     AgentTranscript,
     AgentTurn,
+    ModelCost,
     ToolCall,
     ToolSpecification,
     count_conversation_tokens,
@@ -29,6 +30,7 @@ from bakeoff.domain.agents import (
     finish_tool,
 )
 from bakeoff.domain.errors import GeneratorUnavailableError
+from stepping_clock import SteppingClock
 
 QUESTION = "Which host did svc-backup log on to after its failed attempts?"
 TOOLS = (
@@ -113,7 +115,8 @@ def served_agent(url: str) -> LocalServerAgentModel:
             temperature=0.0,
             max_output_tokens=4000,
             timeout_seconds=5.0,
-        )
+        ),
+        SteppingClock(),
     )
 
 
@@ -218,27 +221,38 @@ def test_the_call_in_the_servers_reply_is_the_next_call(
         finish_reason,
     )
 
-    call = served_agent(completion_server.url).next_call(transcript_after_two_calls())
+    reply = served_agent(completion_server.url).next_call(transcript_after_two_calls())
 
-    assert call == ToolCall("finish", {"event_ids": "e2"})
+    assert reply.call == ToolCall("finish", {"event_ids": "e2"})
+
+
+def test_a_call_costs_the_servers_own_token_usage_and_the_time_it_took(
+    completion_server: CompletionServer,
+) -> None:
+    """The loop's calls are part of what a case costs, and only the server can count them."""
+    reply = served_agent(completion_server.url).next_call(transcript_after_two_calls())
+
+    assert reply.cost == ModelCost(input_token_count=321, output_token_count=45, gpu_seconds=0.25)
 
 
 def test_a_reply_cut_off_at_the_output_cap_is_unreadable_though_it_holds_a_whole_call(
     completion_server: CompletionServer,
 ) -> None:
-    """A reasoning model cut off mid-thought can hold a finished draft; it is not the call."""
+    """A reasoning model cut off mid-thought can hold a finished draft; it is not the call. It
+    cost what it cost all the same."""
     completion_server.completion = completion_saying(
         '<think>Search first.</think>\n{"tool": "finish", "arguments": {"event_ids": "e2"}}',
         "length",
     )
 
-    call = served_agent(completion_server.url).next_call(transcript_after_two_calls())
+    reply = served_agent(completion_server.url).next_call(transcript_after_two_calls())
 
-    assert call == ToolCall(
+    assert reply.call == ToolCall(
         UNREADABLE_CALL,
         {"reply": '{"tool": "finish", "arguments": {"event_ids": "e2"}}'},
         unreadable_because="the server cut it off ('length') before it ended",
     )
+    assert reply.cost.output_token_count == 45
 
 
 def test_what_the_arms_count_is_what_the_server_is_sent(

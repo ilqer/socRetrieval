@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from bakeoff.domain.agents import AgentLoopLog
 from bakeoff.domain.metrics import CaseOutcome, QueryOutcome, RetrievalMetrics, VerdictMetrics
 from bakeoff.domain.result_rows import (
     CaseOutcomeCell,
@@ -28,6 +29,8 @@ class InMemoryResultSink:
         # Apart from the rest because a per-case value may be null and no other cell may.
         self._pending_case_rows: list[tuple[str, Mapping[str, CaseOutcomeCell]]] = []
         self._committed_case_rows: dict[str, list[Mapping[str, CaseOutcomeCell]]] = {}
+        self._pending_agent_loop_logs: list[tuple[str, AgentLoopLog]] = []
+        self._committed_agent_loop_logs: dict[str, list[AgentLoopLog]] = {}
 
     def record_retrieval(
         self, run_configuration: RunConfiguration, metrics: RetrievalMetrics
@@ -63,13 +66,22 @@ class InMemoryResultSink:
         for row in case_outcome_rows(run_configuration, outcomes):
             self._pending_case_rows.append((table, row))
 
+    def record_agent_loop_logs(
+        self, run_configuration: RunConfiguration, logs: Sequence[AgentLoopLog]
+    ) -> None:
+        for log in logs:
+            self._pending_agent_loop_logs.append((run_configuration.arm_cell_id, log))
+
     def commit(self) -> None:
         for mode, table, row in self._pending:
             self._committed.setdefault((mode, table), []).append(row)
         for table, case_row in self._pending_case_rows:
             self._committed_case_rows.setdefault(table, []).append(case_row)
+        for arm_cell_id, log in self._pending_agent_loop_logs:
+            self._committed_agent_loop_logs.setdefault(arm_cell_id, []).append(log)
         self._pending.clear()
         self._pending_case_rows.clear()
+        self._pending_agent_loop_logs.clear()
 
     def rows_of(self, table: str) -> Sequence[Mapping[str, ResultCell]]:
         """Committed rows only: what was recorded and never committed was never written."""
@@ -87,6 +99,10 @@ class InMemoryResultSink:
     def case_outcome_rows_of(self, table: str) -> Sequence[Mapping[str, CaseOutcomeCell]]:
         """One row per arm and mode-E case, committed only, like the verdict means beside them."""
         return tuple(self._committed_case_rows.get(table, ()))
+
+    def agent_loop_logs_of(self, arm_cell_id: str) -> Sequence[AgentLoopLog]:
+        """One log per case an agent arm's loop chose the evidence for, committed only."""
+        return tuple(self._committed_agent_loop_logs.get(arm_cell_id, ()))
 
     @property
     def table_names(self) -> tuple[str, ...]:

@@ -115,8 +115,11 @@ class CaseOutcome:
     """Answerable cases only."""
     is_gated_correct: bool
     input_token_count: int
+    """Every call the case made to the served model: an agent loop's (A5, A6) and the verdict's."""
     output_token_count: int
+    """The same calls as `input_token_count`."""
     gpu_seconds: float
+    """The wall clock of the same calls as `input_token_count`."""
     step_recall: float | None
     """CHAIN's answerable cases only."""
     order_agreement_tau: float | None
@@ -142,10 +145,15 @@ class VerdictMetrics:
     citation_recall: float
     gated_correctness: float
     input_tokens_per_case: float
+    """Counting every call a case made to the served model, an agent loop's as well as the
+    verdict's: the first thing a tie is broken on (protocol `significance.win_rule`)."""
     output_tokens_per_case: float
     cost_per_case: float
     gpu_seconds_per_case: float
+    """The wall clock of every call a case made to the served model, an agent loop's included."""
     p50_latency_ms: float
+    """The verdict call's alone, for every arm: no arm's retrieval, an agent's loop included, is in
+    either percentile."""
     p95_latency_ms: float
     chain: ChainVerdictMetrics | None = None
 

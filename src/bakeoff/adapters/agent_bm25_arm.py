@@ -8,12 +8,14 @@ exhausted an 80-call budget on 31% of questions at full scale [2607.26497].
 The index is A1's: the same rendered rung under the protocol's profile, so A6 against A1 measures
 the loop, not a different index. What A6 hands over is what its `finish` call names, in that
 order, and only events it was actually shown; naming an event it never saw is not retrieving it,
-and each such id is counted rather than dropped in silence. An agent that spends the whole budget
-hands over the events it saw, in the order it saw them, cut to the depth asked for.
+and each such id is refused in the loop's log rather than dropped in silence. An agent that spends
+the whole budget hands over the events it saw, in the order it saw them, cut to the depth asked
+for.
 
 Every output stays in the conversation, so nothing in it is unbounded: each event a search shows
 is cut to `evidence.per_event_token_cap` of the generator's tokens, as the verdict prompt cuts it,
 and the loop stops, as if the budget had run out, before a call would not fit the model's window.
+Every call, what it cost and why the loop stopped go back with the evidence (`AgentLoopLog`).
 """
 
 from __future__ import annotations
@@ -26,8 +28,11 @@ from bakeoff.application.ports import AgentModel, LexicalIndex, Retriever, Token
 from bakeoff.domain.agents import (
     AGENT_PROMPT_ID,
     FINISH_TOOL,
+    AgentLoopLog,
     AgentTranscript,
     AgentTurn,
+    LoggedCall,
+    LoopStop,
     ToolCall,
     ToolSpecification,
     answer_to_a_call_no_tool_takes,
@@ -105,15 +110,6 @@ class AgentBm25Arm:
         self._chunking = ChunkingOptions.from_protocol(protocol)
         self._rung = RenderedRung.of((), self._render_profile, self._chunking)
         self._index: LexicalIndex | None = None
-        self.turns_by_query_id: dict[str, tuple[AgentTurn, ...]] = {}
-        """Every call and output per query, kept so a run can log what the agent did."""
-        self.never_shown_id_count_by_query_id: dict[str, int] = {}
-        """How many ids each query's `finish` named that the agent was never shown. They are not
-        handed over, and counted so that an agent copying ids wrongly shows as that, rather than
-        as an arm that found nothing."""
-        self.has_run_out_of_window_by_query_id: dict[str, bool] = {}
-        """Whether each query's loop stopped because its next call would not fit the model's
-        window, handing over as if the budget had run out. How often is the count of True."""
 
     @property
     def arm_id(self) -> str:
@@ -138,29 +134,30 @@ class AgentBm25Arm:
         seen: dict[str, None] = {}
         first = ToolCall(SEARCH_TOOL, {"query": query.text})
         turns = [AgentTurn(first, self._search(query.text, seen, count_tokens))]
+        logged = [LoggedCall(first, turns[0].tool_output, cost=None)]
         chosen: tuple[str, ...] | None = None
-        has_run_out_of_window = False
+        stopped_because = LoopStop.CALL_BUDGET_SPENT
         while len(turns) < self._call_budget:
             transcript = AgentTranscript(
                 query.text, TOOLS, tuple(turns), self._call_budget - len(turns)
             )
             if count_conversation_tokens(transcript, count_tokens) > self._conversation_token_limit:
-                has_run_out_of_window = True
+                stopped_because = LoopStop.WINDOW_FULL
                 break
-            call = self._agent.next_call(transcript)
-            if call.tool_name == FINISH_TOOL:
-                chosen = event_ids_named_in(call.arguments.get("event_ids", ""))
+            reply = self._agent.next_call(transcript)
+            if reply.call.tool_name == FINISH_TOOL:
+                chosen = event_ids_named_in(reply.call.arguments.get("event_ids", ""))
+                logged.append(LoggedCall(reply.call, tool_output=None, cost=reply.cost))
+                stopped_because = LoopStop.FINISHED
                 break
-            turns.append(AgentTurn(call, self._answer(call, seen, count_tokens)))
-        self.turns_by_query_id[query.query_id] = tuple(turns)
-        self.has_run_out_of_window_by_query_id[query.query_id] = has_run_out_of_window
+            turns.append(AgentTurn(reply.call, self._answer(reply.call, seen, count_tokens)))
+            logged.append(LoggedCall(reply.call, turns[-1].tool_output, reply.cost))
         if chosen is None:
-            handed_over = list(seen)[:depth]
+            handed_over = tuple(seen)[:depth]
+            refused: tuple[str, ...] = ()
         else:
-            handed_over = [event_id for event_id in chosen if event_id in seen]
-        self.never_shown_id_count_by_query_id[query.query_id] = (
-            0 if chosen is None else len(chosen) - len(handed_over)
-        )
+            handed_over = tuple(event_id for event_id in chosen if event_id in seen)
+            refused = tuple(event_id for event_id in chosen if event_id not in seen)
         elapsed_seconds = self._clock.monotonic_seconds() - started_seconds
         return RetrievalResult(
             query_id=query.query_id,
@@ -176,6 +173,14 @@ class AgentBm25Arm:
             ),
             retrieval_latency_ms=elapsed_seconds * 1000.0,
             config_hash=self._configuration_digest,
+            agent_loop_log=AgentLoopLog(
+                query_id=query.query_id,
+                question=query.text,
+                calls=tuple(logged),
+                stopped_because=stopped_because,
+                handed_over_event_ids=handed_over,
+                refused_event_ids=refused,
+            ),
         )
 
     def _answer(

@@ -21,6 +21,10 @@ there left the verdict with no evidence at all. An agent that spends the whole b
 what its last query to return event ids returned; one that found nothing is no reason to forget
 what an earlier one found. Each output is small, but every one stays in the conversation, so the
 loop also stops, as if the budget had run out, before a call would not fit the model's window.
+
+Every call, every statement among them, refused ones included, goes back with the evidence with
+what it returned and cost and why the loop stopped (`AgentLoopLog`), and a mode-E run writes it
+down: that is `log_every_query`. A made-up `event_id` is refused there by name.
 """
 
 from __future__ import annotations
@@ -39,8 +43,11 @@ from bakeoff.application.ports import AgentModel, Retriever, TokenCounter
 from bakeoff.domain.agents import (
     AGENT_PROMPT_ID,
     FINISH_TOOL,
+    AgentLoopLog,
     AgentTranscript,
     AgentTurn,
+    LoggedCall,
+    LoopStop,
     ToolCall,
     ToolSpecification,
     answer_to_a_call_no_tool_takes,
@@ -150,13 +157,6 @@ class TextToQueryArm:
         self._rung = RenderedRung.of((), self._render_profile, self._chunking)
         self._event_ids: frozenset[str] = frozenset()
         self._connection: duckdb.DuckDBPyConnection | None = None
-        self.statements_by_query_id: dict[str, tuple[str, ...]] = {}
-        """Every statement the agent wrote per query, refused ones included (`log_every_query`)."""
-        self.turns_by_query_id: dict[str, tuple[AgentTurn, ...]] = {}
-        """Every call and output per query, kept so a run can log what the agent did."""
-        self.has_run_out_of_window_by_query_id: dict[str, bool] = {}
-        """Whether each query's loop stopped because its next call would not fit the model's
-        window, handing over as if the budget had run out. How often is the count of True."""
 
     @property
     def arm_id(self) -> str:
@@ -185,41 +185,44 @@ class TextToQueryArm:
         # The whole conversation is sent again before every call; counting each text once per
         # query keeps a long loop from tokenising its first output once for every call after it.
         count_tokens = functools.cache(self._token_counter.count)
-        statements: list[str] = []
         turns: list[AgentTurn] = []
+        logged: list[LoggedCall] = []
         last_event_ids: tuple[str, ...] = ()
         finishes_that_found_nothing: set[str] = set()
-        has_run_out_of_window = False
+        stopped_because = LoopStop.CALL_BUDGET_SPENT
         while len(turns) < self._call_budget:
             transcript = AgentTranscript(
                 query.text, TOOLS, tuple(turns), self._call_budget - len(turns)
             )
             if count_conversation_tokens(transcript, count_tokens) > self._conversation_token_limit:
-                has_run_out_of_window = True
+                stopped_because = LoopStop.WINDOW_FULL
                 break
-            call = self._agent.next_call(transcript)
+            reply = self._agent.next_call(transcript)
+            call = reply.call
             if call.tool_name not in (RUN_TOOL, FINISH_TOOL):
-                turns.append(AgentTurn(call, self._answer(connection, call)))
-                continue
-            sql = call.arguments.get("sql", "")
-            statements.append(sql)
-            output, event_ids = self._run(connection, sql)
-            if call.tool_name == FINISH_TOOL:
-                if event_ids is None:
-                    output = f"{output}\n{_NOTHING_HANDED_OVER}"
-                elif event_ids or sql in finishes_that_found_nothing:
+                output = self._answer(connection, call)
+            else:
+                sql = call.arguments.get("sql", "")
+                output, event_ids = self._run(connection, sql)
+                if call.tool_name == FINISH_TOOL:
+                    if event_ids is None:
+                        output = f"{output}\n{_NOTHING_HANDED_OVER}"
+                    elif event_ids or sql in finishes_that_found_nothing:
+                        last_event_ids = event_ids
+                        stopped_because = LoopStop.FINISHED
+                    else:
+                        finishes_that_found_nothing.add(sql)
+                        output = f"{output}\n{_NO_ROWS_HANDED_OVER}"
+                elif event_ids:
                     last_event_ids = event_ids
-                    break
-                else:
-                    finishes_that_found_nothing.add(sql)
-                    output = f"{output}\n{_NO_ROWS_HANDED_OVER}"
-            elif event_ids:
-                last_event_ids = event_ids
+            logged.append(LoggedCall(call, output, reply.cost))
+            if stopped_because is LoopStop.FINISHED:
+                break
             turns.append(AgentTurn(call, output))
-        self.statements_by_query_id[query.query_id] = tuple(statements)
-        self.turns_by_query_id[query.query_id] = tuple(turns)
-        self.has_run_out_of_window_by_query_id[query.query_id] = has_run_out_of_window
-        event_ids_in_rung = [event_id for event_id in last_event_ids if event_id in self._event_ids]
+        event_ids_in_rung = tuple(
+            event_id for event_id in last_event_ids if event_id in self._event_ids
+        )
+        handed_over = event_ids_in_rung[:depth]
         elapsed_seconds = self._clock.monotonic_seconds() - started_seconds
         return RetrievalResult(
             query_id=query.query_id,
@@ -231,10 +234,20 @@ class TextToQueryArm:
                     score=1.0 / rank,
                     rank=rank,
                 )
-                for rank, event_id in enumerate(event_ids_in_rung[:depth], start=1)
+                for rank, event_id in enumerate(handed_over, start=1)
             ),
             retrieval_latency_ms=elapsed_seconds * 1000.0,
             config_hash=self._configuration_digest,
+            agent_loop_log=AgentLoopLog(
+                query_id=query.query_id,
+                question=query.text,
+                calls=tuple(logged),
+                stopped_because=stopped_because,
+                handed_over_event_ids=handed_over,
+                refused_event_ids=tuple(
+                    event_id for event_id in last_event_ids if event_id not in self._event_ids
+                ),
+            ),
         )
 
     def _answer(self, connection: duckdb.DuckDBPyConnection, call: ToolCall) -> str:

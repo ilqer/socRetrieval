@@ -283,7 +283,8 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
                     if options.get(AGENT_REASONING_EFFORT_OPTION) is None
                     else str(options.get(AGENT_REASONING_EFFORT_OPTION))
                 ),
-            )
+            ),
+            composition.clock,
         )
 
     return ArmDependencies(

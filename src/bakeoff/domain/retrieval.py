@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from bakeoff.domain.agents import NO_MODEL_COST, AgentLoopLog, ModelCost
 from bakeoff.domain.errors import InvalidConfigurationError
 
 
@@ -54,6 +55,9 @@ class RetrievalResult:
     evidence: tuple[RetrievedEvidence, ...]
     retrieval_latency_ms: float
     config_hash: str
+    agent_loop_log: AgentLoopLog | None = None
+    """How an agent arm's loop chose this evidence, call by call (A5, A6); None for every arm
+    that runs no loop."""
 
     def __post_init__(self) -> None:
         expected_ranks = tuple(range(1, len(self.evidence) + 1))
@@ -62,10 +66,25 @@ class RetrievalResult:
             raise InvalidConfigurationError(
                 f"{self.query_id}: evidence ranks must be 1..n in order, got {actual_ranks}"
             )
+        log = self.agent_loop_log
+        if log is not None and (log.query_id, log.handed_over_event_ids) != (
+            self.query_id,
+            self.ranked_event_ids,
+        ):
+            raise InvalidConfigurationError(
+                f"{self.query_id}: the agent loop's log names another query or another hand-over "
+                "than this evidence; a run would keep the log of a loop that chose something else"
+            )
 
     @property
     def ranked_event_ids(self) -> tuple[str, ...]:
         return tuple(item.event_id for item in self.evidence)
+
+    @property
+    def agent_loop_cost(self) -> ModelCost:
+        """What asking the served model cost while this evidence was chosen: an agent loop's
+        calls, and nothing for an arm that runs none."""
+        return NO_MODEL_COST if self.agent_loop_log is None else self.agent_loop_log.model_cost
 
     def truncated_to(self, depth: int) -> RetrievalResult:
         return RetrievalResult(

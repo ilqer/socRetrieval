@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from bakeoff.domain.agents import AgentLoopLog, LoopStop
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.events import (
     NORMALISED_FIELD_NAMES,
@@ -224,6 +225,38 @@ def test_truncating_a_result_keeps_the_ranks_valid() -> None:
         config_hash="abc",
     )
     assert result.truncated_to(3).ranked_event_ids == ("e1", "e2", "e3")
+
+
+@pytest.mark.parametrize(
+    ("query_id", "handed_over"),
+    [
+        pytest.param("PL-0002", ("e1",), id="another query"),
+        pytest.param("PL-0001", (), id="another hand-over"),
+    ],
+)
+def test_an_agent_loops_log_must_name_the_query_and_the_evidence_it_explains(
+    query_id: str, handed_over: tuple[str, ...]
+) -> None:
+    """A run writes the log beside the verdict; one describing another hand-over is a log of a
+    loop that chose something else."""
+    log = AgentLoopLog(
+        query_id=query_id,
+        question="Which host?",
+        calls=(),
+        stopped_because=LoopStop.CALL_BUDGET_SPENT,
+        handed_over_event_ids=handed_over,
+        refused_event_ids=(),
+    )
+
+    with pytest.raises(InvalidConfigurationError, match="agent loop's log"):
+        RetrievalResult(
+            query_id="PL-0001",
+            arm_id="a6_agent_bm25",
+            evidence=(RetrievedEvidence(event_id="e1", rendered_text="", score=1.0, rank=1),),
+            retrieval_latency_ms=1.0,
+            config_hash="abc",
+            agent_loop_log=log,
+        )
 
 
 def test_metrics_must_match_the_class_they_describe() -> None:

@@ -34,11 +34,14 @@ from bakeoff.adapters.openai_compatible_chat import (
     complete_chat,
     served_model_identity,
 )
+from bakeoff.application.ports import Clock
 from bakeoff.domain.agents import (
     CALL_ARGUMENTS_KEY,
     CALL_TOOL_KEY,
     UNREADABLE_CALL,
+    AgentReply,
     AgentTranscript,
+    ModelCost,
     ToolCall,
     build_agent_conversation,
 )
@@ -56,25 +59,37 @@ line breaks, which strict JSON refuses although nothing about the call is unclea
 
 
 class LocalServerAgentModel:
-    """Fills `AgentModel`; it is a Protocol, so nothing here imports it to implement it."""
+    """Fills `AgentModel`; it is a Protocol, so nothing here imports it to implement it.
 
-    def __init__(self, options: LocalServerOptions) -> None:
+    Each reply's cost is the server's own token usage and the call's wall clock, measured as the
+    generator measures its own; a reply that cannot be read cost the same and is counted the same.
+    """
+
+    def __init__(self, options: LocalServerOptions, clock: Clock) -> None:
         self._options = options
+        self._clock = clock
 
     @property
     def model_id(self) -> str:
         return served_model_identity(self._options)
 
-    def next_call(self, transcript: AgentTranscript) -> ToolCall:
+    def next_call(self, transcript: AgentTranscript) -> AgentReply:
+        started_seconds = self._clock.monotonic_seconds()
         completion = complete_chat(
             self._options, conversation_of(transcript), asked_for=transcript.question[:60]
         )
+        cost = ModelCost(
+            input_token_count=completion.input_token_count,
+            output_token_count=completion.output_token_count,
+            gpu_seconds=self._clock.monotonic_seconds() - started_seconds,
+        )
         if completion.finish_reason not in (None, _FINISHED_AT_ITS_OWN_END):
-            return _unreadable_call_keeping(
+            call = _unreadable_call_keeping(
                 _strip_closed_reasoning(completion.content),
                 f"the server cut it off ({completion.finish_reason!r}) before it ended",
             )
-        return read_call(completion.content)
+            return AgentReply(call, cost)
+        return AgentReply(read_call(completion.content), cost)
 
 
 def conversation_of(transcript: AgentTranscript) -> tuple[ChatMessage, ...]:

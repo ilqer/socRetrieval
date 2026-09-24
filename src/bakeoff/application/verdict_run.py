@@ -13,6 +13,10 @@ at the class's `top_k`, each event cut to `evidence.per_event_token_cap` tokens 
 own tokeniser with a visible marker, in `evidence.ordering`. A0, A5 and A6 decide their own
 evidence and hand it over whole.
 
+**An agent's loop is part of its case.** A5 and A6 hand back the log of the loop that chose the
+evidence: what its calls cost the served model is added to the case's tokens and GPU seconds
+(`AnsweredCase.agent_loop_cost`), and the log itself is committed beside the verdicts it led to.
+
 **A cell that cannot be wrong is refused before anything is generated.** The scorer refuses a cell
 holding no attack, or nothing but attacks (ARCHITECTURE 20), and would learn it only after every
 earlier cell had been generated. So every cell's cases are drawn first (`CaseDraw`, the one draw
@@ -52,6 +56,7 @@ from bakeoff.application.ports import (
     TokenCounter,
     VerdictScorer,
 )
+from bakeoff.domain.agents import AgentLoopLog
 from bakeoff.domain.errors import (
     AwaitingManualResponseError,
     InvalidConfigurationError,
@@ -181,10 +186,12 @@ class VerdictRun:
                 retriever = build_arm(arm_id, self._dependencies.arms, options)
                 statistics = retriever.index(corpus_slice)
                 answered: list[AnsweredCase] = []
+                agent_loop_logs: list[AgentLoopLog] = []
                 for query in cell.cases:
-                    lines = self._evidence_lines(
-                        retriever.retrieve(query, depth), timestamp_by_event_id
-                    )
+                    retrieved = retriever.retrieve(query, depth)
+                    if retrieved.agent_loop_log is not None:
+                        agent_loop_logs.append(retrieved.agent_loop_log)
+                    lines = self._evidence_lines(retrieved, timestamp_by_event_id)
                     prompt = build_prompt(query, lines, self._dependencies.vocabulary)
                     try:
                         generated = self._answer(run_configuration, query, prompt, tally)
@@ -197,6 +204,7 @@ class VerdictRun:
                             evidence_event_ids=tuple(line.event_id for line in lines),
                             generation=generated.generation,
                             is_unreadable_reply=generated.is_unreadable_reply,
+                            agent_loop_cost=retrieved.agent_loop_cost,
                         )
                     )
                 if len(answered) < len(cell.cases):
@@ -214,6 +222,10 @@ class VerdictRun:
                 self._dependencies.sink.record_case_outcomes(
                     run_configuration, score_each_case(answered, request)
                 )
+                if agent_loop_logs:
+                    self._dependencies.sink.record_agent_loop_logs(
+                        run_configuration, agent_loop_logs
+                    )
                 scored_cell_count += 1
                 case_count += len(answered)
         if awaiting:
