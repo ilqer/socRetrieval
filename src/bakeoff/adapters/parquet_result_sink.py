@@ -85,8 +85,9 @@ def _write_tables(directory: Path, rows_by_table: dict[str, list[dict[str, Resul
 
 def _write_manifest(destination: Path, manifest: RunManifest) -> None:
     payload = asdict(manifest) | {"started_at_utc": manifest.started_at_utc.isoformat()}
-    destination.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-    with destination.open("rb") as handle:
+    text = json.dumps(payload, indent=2, sort_keys=True)
+    destination.write_text(text, encoding="utf-8", newline="\n")
+    with destination.open("r+b") as handle:  # Windows flushes only a handle open for writing
         os.fsync(handle.fileno())
 
 
@@ -99,7 +100,7 @@ def _write_parquet(rows: list[dict[str, ResultCell]], destination: Path) -> None
         connection.execute("COPY results TO ? (FORMAT PARQUET)", [str(destination)])
     finally:
         connection.close()
-    with destination.open("rb") as handle:
+    with destination.open("r+b") as handle:  # Windows flushes only a handle open for writing
         os.fsync(handle.fileno())
 
 

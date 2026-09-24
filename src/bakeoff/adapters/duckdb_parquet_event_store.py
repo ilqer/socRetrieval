@@ -111,5 +111,5 @@ def _column_type(column: str) -> pa.DataType:
 
 
 def _flush_to_disk(path: Path) -> None:
-    with path.open("rb") as handle:
+    with path.open("r+b") as handle:  # Windows flushes only a handle open for writing
         os.fsync(handle.fileno())

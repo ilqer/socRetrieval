@@ -54,7 +54,7 @@ def write_query_split(
         )
     partial = path.with_name(f".{path.name}.partial")
     try:
-        partial.write_text(text)
+        partial.write_text(text, encoding="utf-8", newline="\n")  # byte-identical on every OS
         partial.replace(path)
     finally:
         partial.unlink(missing_ok=True)
