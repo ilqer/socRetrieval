@@ -15,11 +15,11 @@ evidence and hand it over whole.
 
 **A cell that cannot be wrong is refused before anything is generated.** The scorer refuses a cell
 holding no attack, or nothing but attacks (ARCHITECTURE 20), and would learn it only after every
-earlier cell had been generated. So every cell's cases are drawn first and the plan is refused,
-naming each such cell, before any arm is built or any question asked. On AIT-LDS all 16 CHAIN
-queries are answerable-malicious, so no CHAIN cell can be scored in mode E under that rule: leave
-the class out of the run (`run verdicts --query-classes`). The refusal itself is the contract and
-stands.
+earlier cell had been generated. So every cell's cases are drawn first (`CaseDraw`, the one draw
+C1 and C2 answer too) and the plan is refused, naming each such cell, before any arm is built or
+any question asked. On AIT-LDS all 16 CHAIN queries are answerable-malicious, so no CHAIN cell can
+be scored in mode E under that rule: leave the class out of the run (`run verdicts
+--query-classes`). The refusal itself is the contract and stands.
 
 **A reply is one case, not the run.** A reply that fails the verdict schema is scored as that
 case's unreadable reply (`verdict_scoring`), counted in `unreadable_reply_rate`, and the run goes
@@ -44,6 +44,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 
 from bakeoff.application.arm_registry import ArmDependencies, build_arm
+from bakeoff.application.case_draw import CaseDraw
 from bakeoff.application.ports import (
     GenerationTrail,
     Generator,
@@ -51,7 +52,6 @@ from bakeoff.application.ports import (
     TokenCounter,
     VerdictScorer,
 )
-from bakeoff.domain.case_sampling import draw_stratified_cases
 from bakeoff.domain.errors import (
     AwaitingManualResponseError,
     InvalidConfigurationError,
@@ -73,7 +73,7 @@ from bakeoff.domain.prompts import (
 )
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
-from bakeoff.domain.query_split import QuerySplit, SplitRole
+from bakeoff.domain.query_split import QuerySplit
 from bakeoff.domain.retrieval import RetrievalResult
 from bakeoff.domain.run_configuration import RunConfiguration
 from bakeoff.domain.sweep_plan import ClosedSelection, SweepPlan
@@ -81,7 +81,6 @@ from bakeoff.domain.verdict_scoring import (
     AnsweredCase,
     GeneratedCase,
     abstention_for_an_unreadable_reply,
-    explain_why_a_cell_cannot_be_wrong,
     score_each_case,
 )
 from bakeoff.domain.verdicts import GenerationResult, TokenPrices
@@ -147,7 +146,9 @@ class VerdictRun:
         protocol = dependencies.arms.protocol
         self._per_event_token_cap = protocol.require_integer("evidence.per_event_token_cap")
         self._ordering = protocol.require_text("evidence.ordering")
-        self._case_sample_seed = protocol.require_integer("generator.mode_e_case_sample_seed")
+        self._case_draw = CaseDraw.from_protocol(
+            protocol, dependencies.queries, dependencies.split, dependencies.cases_per_cell
+        )
         self._arms_without_ranked_list = frozenset(
             protocol.require_texts(ARMS_WITHOUT_RANKED_LIST_PATH)
         )
@@ -232,24 +233,10 @@ class VerdictRun:
         """Every cell's cases and every arm's configuration, before anything is built or asked.
 
         What would otherwise be refused hours in, after every earlier cell was generated, is
-        refused here: a cell the scorer cannot score, a rung with no slice, an arm with no closed
-        selection. The cells that cannot be wrong are named together, so one run says all of them.
+        refused here: a cell the scorer cannot score (`CaseDraw`), a rung with no slice, an arm
+        with no closed selection.
         """
-        cases_by_cell = {
-            (rung_size, query_class): self._cases(plan, rung_size, query_class)
-            for rung_size, query_class in plan.cells
-        }
-        unscorable = [
-            f"{plan.corpus_id}/{query_class.value}/{rung_size}: {reason}"
-            for (rung_size, query_class), cases in cases_by_cell.items()
-            if (reason := explain_why_a_cell_cannot_be_wrong(query.expected for query in cases))
-        ]
-        if unscorable:
-            raise InvalidConfigurationError(
-                "nothing was generated, because no verdict row could be written for "
-                + "; ".join(unscorable)
-                + ". Leave those classes out of the run"
-            )
+        cases_by_cell = self._case_draw.cases_of_every_cell(plan)
         for rung_size in plan.rung_sizes:
             self._corpus_slice(plan, rung_size)
         return tuple(
@@ -318,31 +305,6 @@ class VerdictRun:
                 model_version=generator.model_version,
             )
             return generation, True
-
-    def _cases(
-        self, plan: SweepPlan, rung_size: int, query_class: QueryClass
-    ) -> tuple[EvaluationQuery, ...]:
-        """The reporting split of the cell, authored at or below its rung, and subset if asked."""
-        reporting = tuple(
-            query
-            for query in self._dependencies.queries
-            if query.corpus_id == plan.corpus_id
-            and query.query_class is query_class
-            and query.minimum_rung <= rung_size
-            and self._dependencies.split.role_of(query) is SplitRole.REPORTING
-        )
-        if not reporting:
-            raise InvalidConfigurationError(
-                f"{plan.corpus_id}/{query_class.value}/{rung_size} has no reporting queries"
-            )
-        if self._dependencies.cases_per_cell is None:
-            return tuple(sorted(reporting, key=lambda query: query.query_id))
-        return draw_stratified_cases(
-            reporting,
-            self._dependencies.cases_per_cell,
-            seed=self._case_sample_seed,
-            draw_name=f"{plan.corpus_id}/{query_class.value}/{rung_size}",
-        )
 
     def _evidence_lines(
         self, result: RetrievalResult, timestamp_by_event_id: Mapping[str, datetime]

@@ -11,7 +11,7 @@ check exists to catch.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -109,10 +109,31 @@ class WindowedRung:
                 f"{len(self.windows)} window(s) do not divide {train_share:.0%} / "
                 f"{1 - train_share:.0%} with anything on both sides"
             )
-        in_time_order = sorted(
-            self.windows, key=lambda window: (window.opened_at, window.window_id)
-        )
+        in_time_order = sorted(self.windows, key=_time_order_key)
         return tuple(in_time_order[:cut]), tuple(in_time_order[cut:])
+
+    def windows_to_fit_for(
+        self,
+        judged: SessionWindow,
+        train_share: float,
+        held_out_window_ids: Collection[str],
+    ) -> tuple[SessionWindow, ...]:
+        """What a classifier that judges one window may be fitted on, in time order.
+
+        The chronological split's earlier side, cut back to the windows that opened before the
+        judged one, less every window held out. The split alone judges only its later side: a
+        case anchored on the earlier side would be judged by a classifier fitted on the case
+        itself and on the neighbours after it, which is the leak a time-ordered split exists to
+        prevent. Moving the line back to the judged window keeps out both, and nothing on the
+        later side is ever fitted on, so the protocol's share still bounds what is.
+        """
+        earlier_side, _later_side = self.chronological_split(train_share)
+        judged_at = _time_order_key(judged)
+        return tuple(
+            window
+            for window in earlier_side
+            if _time_order_key(window) < judged_at and window.window_id not in held_out_window_ids
+        )
 
     def window_holding(self, event_id: str) -> SessionWindow | None:
         """The window an anchor falls in, or None when the rung does not hold that event."""
@@ -120,3 +141,8 @@ class WindowedRung:
             if event_id in window.event_ids:
                 return window
         return None
+
+
+def _time_order_key(window: SessionWindow) -> tuple[datetime, str]:
+    """Where a window opened, with its identifier to order two that opened in the same instant."""
+    return (window.opened_at, window.window_id)

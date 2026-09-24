@@ -41,6 +41,7 @@ from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.retrieval_scoring import RankedListScorer
 from bakeoff.domain.sweep_plan import ClosedSelection, SweepPlan
 from bakeoff.entrypoints.compose import Composition, arm_dependencies
+from bakeoff.entrypoints.control_commands import register_control_command
 from bakeoff.entrypoints.corpus_commands import (
     add_rung_arguments,
     add_shared_arguments,
@@ -96,6 +97,7 @@ def register_sweep_commands(
     sweep.add_argument("--json", action="store_true", help="emit machine-readable output")
     sweep.set_defaults(run=_sweep)
     register_verdict_command(actions)
+    register_control_command(actions)
 
 
 def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:

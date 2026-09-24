@@ -238,7 +238,28 @@ class Detector(Protocol):
     @property
     def control_id(self) -> str: ...
 
-    def prepare(self, corpus_slice: CorpusSlice) -> None: ...
+    @property
+    def model_version(self) -> str:
+        """What decides inside the control — C1's classifier, C2's alert sources — which its
+        verdict row names where a generator's model would stand."""
+        ...
+
+    @property
+    def preparation_finding(self) -> str:
+        """What `prepare` found that its verdicts cannot be read without: C1's shortcut check,
+        C2's count of alerts. Reported beside the verdicts and never acted on (phase 5 gate)."""
+        ...
+
+    def prepare(
+        self, corpus_slice: CorpusSlice, reporting_queries: Sequence[EvaluationQuery]
+    ) -> None:
+        """Reads the whole rung before any query arrives.
+
+        Told the reporting split, which the control is judged on: selection never reads it
+        (`sweep.reporting_split_used_for_selection`), so a control that learns from the rung must
+        never learn from it either. A control that learns nothing has nothing to keep it out of.
+        """
+        ...
 
     def decide(self, query: EvaluationQuery) -> GenerationResult: ...
 

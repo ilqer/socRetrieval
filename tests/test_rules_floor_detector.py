@@ -65,7 +65,7 @@ def anchored_on(event_id: str) -> EvaluationQuery:
 
 def prepared(protocol: ProtocolConstants) -> RulesFloorDetector:
     control = RulesFloorDetector(dependencies_of(protocol), OPTIONS)
-    control.prepare(SLICE)
+    control.prepare(SLICE, ())
     return control
 
 
@@ -90,7 +90,7 @@ def test_an_attack_no_rule_fired_on_is_called_benign(protocol: ProtocolConstants
 
 def test_only_the_named_source_systems_count_as_alerts(protocol: ProtocolConstants) -> None:
     control = RulesFloorDetector(dependencies_of(protocol), {ALERT_SOURCES_OPTION: ("wazuh",)})
-    control.prepare(SLICE)
+    control.prepare(SLICE, ())
 
     assert control.alerted_event_ids == frozenset()
     assert control.decide(anchored_on("a1")).verdict.classification is VerdictClassification.BENIGN
@@ -112,7 +112,7 @@ def test_an_empty_list_of_sources_names_nothing(protocol: ProtocolConstants) -> 
 
 def test_one_source_may_be_named_on_its_own(protocol: ProtocolConstants) -> None:
     control = RulesFloorDetector(dependencies_of(protocol), {ALERT_SOURCES_OPTION: "suricata"})
-    control.prepare(SLICE)
+    control.prepare(SLICE, ())
 
     assert control.alerted_event_ids == frozenset({"a2"})
 
@@ -143,3 +143,33 @@ def test_the_control_fills_the_port_it_is_written_for(protocol: ProtocolConstant
     control: Detector = RulesFloorDetector(dependencies_of(protocol), OPTIONS)
 
     assert control.control_id == CONTROL_ID
+
+
+def test_its_rules_are_named_where_a_generator_s_model_would_be(
+    protocol: ProtocolConstants,
+) -> None:
+    control = RulesFloorDetector(
+        dependencies_of(protocol), {ALERT_SOURCES_OPTION: ("zeek", "suricata")}
+    )
+
+    assert control.model_version == "suricata,zeek"
+
+
+def test_what_the_rules_fired_on_is_reported(protocol: ProtocolConstants) -> None:
+    assert prepared(protocol).preparation_finding == "the rung holds 1 alert(s) from suricata"
+
+
+def test_a_rung_its_rules_never_fire_in_is_reported_as_one(protocol: ProtocolConstants) -> None:
+    """At the AIT-LDS 1k rung no Suricata alert was drawn: a floor there fires on nothing, and
+    that has to read as a fact about the rung rather than as a rule set that never misses."""
+    control = RulesFloorDetector(dependencies_of(protocol), {ALERT_SOURCES_OPTION: ("wazuh",)})
+    control.prepare(SLICE, ())
+
+    assert control.preparation_finding.endswith("no rule fires on any case here")
+
+
+def test_nothing_is_reported_before_anything_was_read(protocol: ProtocolConstants) -> None:
+    control = RulesFloorDetector(dependencies_of(protocol), OPTIONS)
+
+    with pytest.raises(IndexBuildError):
+        _ = control.preparation_finding

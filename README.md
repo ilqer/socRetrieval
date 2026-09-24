@@ -110,6 +110,16 @@ share a cell and decides it among the A arms on false negatives (exact McNemar o
 Holm within the cell); runs pool only when they answered the same cases with the same generator and
 prompt.
 
+```bash
+uv run bakeoff run controls --corpus ait_lds --data-root <dir> --queries $Q --split $S \
+    --plan config/sweeps/ait_lds_controls_1k.toml --cases-per-cell 40   # C1, C2: CPU, seconds
+```
+
+`run controls` answers the same cases with C1 (the classical detector, `--all-extras`) and C2 (the
+rules floor) and writes the same `verdict/` and `verdict_per_case/` tables, with no generator and
+no selection. Each case is judged by a forest fitted only on the windows before it, never on a
+window a reporting query is anchored in. It prints C1's shortcut check and C2's alert count.
+
 ## Data
 
 Corpora are **not** stored in this repository and are not downloaded by the test suite. The whole

@@ -93,11 +93,7 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
         "(A0, A5, A6) needs none",
     )
     add_unpinned_selection_argument(verdicts)
-    verdicts.add_argument(
-        "--query-classes",
-        default=None,
-        help="comma-separated classes to run, from the plan's own; default: all of them",
-    )
+    add_case_arguments(verdicts)
     verdicts.add_argument("--generator", choices=GENERATOR_CHOICES, required=True)
     verdicts.add_argument(
         "--generator-model",
@@ -126,12 +122,6 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
     verdicts.add_argument("--transcript-directory", type=Path, default=None)
     verdicts.add_argument("--cases-per-batch", type=int, default=DEFAULT_CASES_PER_BATCH)
     verdicts.add_argument(
-        "--cases-per-cell",
-        type=int,
-        default=None,
-        help="a stratified subset of each cell's reporting split; default: all of it",
-    )
-    verdicts.add_argument(
         "--resume-from",
         type=Path,
         default=None,
@@ -140,6 +130,21 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
     )
     verdicts.add_argument("--runs-root", type=Path, default=None, help="default: <data-root>/runs")
     verdicts.set_defaults(run=_verdicts)
+
+
+def add_case_arguments(command: argparse.ArgumentParser) -> None:
+    """Shared with `run controls`, so a control is put the cases an arm is, by the same flags."""
+    command.add_argument(
+        "--query-classes",
+        default=None,
+        help="comma-separated classes to run, from the plan's own; default: all of them",
+    )
+    command.add_argument(
+        "--cases-per-cell",
+        type=int,
+        default=None,
+        help="a stratified subset of each cell's reporting split; default: all of it",
+    )
 
 
 def add_unpinned_selection_argument(command: argparse.ArgumentParser) -> None:
@@ -180,7 +185,7 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             "--resume-from is for a served generator: the manual transcript path keeps every "
             "reply in its responses files already, and reusing cases would renumber its batches"
         )
-    plan = _narrowed(planned, arguments.query_classes)
+    plan = narrow_query_classes(planned, arguments.query_classes)
     selection = _selection(composition.protocol, planned, arguments)
     earlier_cases = (
         () if arguments.resume_from is None else read_generation_trail(arguments.resume_from)
@@ -269,7 +274,7 @@ def _selection(
     return selection
 
 
-def _narrowed(plan: SweepPlan, requested: str | None) -> SweepPlan:
+def narrow_query_classes(plan: SweepPlan, requested: str | None) -> SweepPlan:
     """The plan with only the classes `--query-classes` names, in the plan's own order."""
     if requested is None:
         return plan

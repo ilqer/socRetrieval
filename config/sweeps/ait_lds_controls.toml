@@ -1,0 +1,17 @@
+# Mode-E plan for C1 and C2 at 10k and 100k: `ait_lds_controls_1k.toml` at the larger rungs, read
+# by `bakeoff run controls --plan`. CHAIN is left out because every AIT-LDS CHAIN query is an
+# attack, so no CHAIN cell can be scored in mode E (the run refuses it by name).
+#
+#   c1_classical            the protocol's forest (`controls.c1_classical`); nothing is set here.
+#   c2_rules_floor          alert_source_systems: Suricata's fast.log alerts (ARCHITECTURE 23).
+
+corpus_id = "ait_lds"
+rung_sizes = [10000, 100000]
+query_classes = ["POINT_LOOKUP", "PRECEDENT"]
+
+[[arms]]
+arm_id = "c1_classical"
+
+[[arms]]
+arm_id = "c2_rules_floor"
+options = [{ alert_source_systems = ["suricata"] }]
