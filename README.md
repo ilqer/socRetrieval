@@ -90,14 +90,21 @@ uv run bakeoff run verdicts --corpus ait_lds --data-root <dir> --queries $Q --sp
     --generator local-server --generator-model qwen3-8b --tokenizer-model Qwen/Qwen3-8B \
     --cases-per-cell 40
 uv run bakeoff run verdicts ... --plan config/sweeps/ait_lds_mode_e.toml   # A5, A6: no selection
+uv run bakeoff report verdicts --run-directory <mode-R arms run> --run-directory <A0/A5/A6 run>     --queries $Q --output verdicts.md
 ```
 
 `local-server` speaks the OpenAI-compatible chat endpoint (llama.cpp, Ollama, LM Studio, vLLM) at
-`--server-url` or `BAKEOFF_LOCAL_SERVER_URL` (default `http://127.0.0.1:8080`); A5 and A6 run their
-agent loop on the same server. `manual-transcript --transcript-directory <dir>` writes each case's
+`--server-url` or `BAKEOFF_LOCAL_SERVER_URL` (default `http://127.0.0.1:8080`). A5 and A6 run their
+agent loop on the server `BAKEOFF_LOCAL_SERVER_URL` names, never `--server-url`, so set the variable
+whenever the server is not on the default port. Ollama serves a 4,096-token context unless told
+otherwise and cuts longer prompts silently: serve the model from a Modelfile with
+`PARAMETER num_ctx 32768` under the name the plans use. `manual-transcript --transcript-directory <dir>` writes each case's
 prompt to `<dir>/prompts/batch-NNN.md` and exits 3; paste each reply into
 `<dir>/responses/batch-NNN.json` under its case id and run again. Verdict tables land in the run's
-`verdict/` directory.
+`verdict/` directory, each case's outcome in `verdict_per_case/`. `report verdicts` pools the runs that
+share a cell and decides it among the A arms on false negatives (exact McNemar on each attack case,
+Holm within the cell); runs pool only when they answered the same cases with the same generator and
+prompt.
 
 ## Data
 
