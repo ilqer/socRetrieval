@@ -18,7 +18,8 @@ gap to it is what its retrieval costs; a C3 shortcut near the best arm says the 
 recognised without retrieving.
 
 A verdict measures one arm, one model and one prompt, so a cell pools arms only when they were put
-to the same generator with the same prompt, as well as under the same held-constant settings.
+to the same generator with the same prompt, as well as under the same held-constant settings. C1 and
+C2 decide without a generator and read no prompt, so they sit beside whichever one the arms used.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from dataclasses import dataclass
 from bakeoff.domain.cell_decisions import ArmCost, CellDecision, decide_cell
 from bakeoff.domain.decision_tables import is_control_arm_id, is_oracle_arm_id
 from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.prompts import NO_PROMPT_TEMPLATE_ID
 from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.run_manifest import RunManifest
 from bakeoff.domain.significance import (
@@ -78,6 +80,10 @@ class RecordedVerdictArm:
     @property
     def is_oracle(self) -> bool:
         return is_oracle_arm_id(self.arm_id)
+
+    @property
+    def reads_a_prompt(self) -> bool:
+        return self.prompt_template_id != NO_PROMPT_TEMPLATE_ID
 
     @property
     def attack_escalated_by_query_id(self) -> Mapping[str, float]:
@@ -266,7 +272,11 @@ def _minimum_detectable_difference(
 
 
 def _require_one_generator_and_prompt(evidence: VerdictCellEvidence) -> None:
-    put_to = {(arm.generator_model_version, arm.prompt_template_id) for arm in evidence.arms}
+    put_to = {
+        (arm.generator_model_version, arm.prompt_template_id)
+        for arm in evidence.arms
+        if arm.reads_a_prompt
+    }
     if len(put_to) > 1:
         described = "; ".join(
             f"{arm.arm_id}: {arm.generator_model_version} with {arm.prompt_template_id}"

@@ -37,6 +37,7 @@ from bakeoff.domain.errors import (
 from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.gold import compute_gold
 from bakeoff.domain.metrics import ScoringRequest
+from bakeoff.domain.prompts import NO_PROMPT_TEMPLATE_ID
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.query_split import QuerySplit
@@ -45,9 +46,6 @@ from bakeoff.domain.run_configuration import RunConfiguration
 from bakeoff.domain.sweep_plan import SweepPlan
 from bakeoff.domain.verdict_scoring import AnsweredCase, score_each_case
 from bakeoff.domain.verdicts import TokenPrices
-
-NO_PROMPT = "no_prompt"
-"""Where a generator's verdict row names its prompt template: a control reads no prompt."""
 
 NO_EVIDENCE_BLOCK = "no_evidence_block"
 """Where a generator's row names the evidence block format: a control is shown no block."""
@@ -116,7 +114,7 @@ class ControlRun:
                     arm_id=control_id,
                     arm_options=options,
                     generator_model_version=f"{control_id}:{control.model_version}",
-                    prompt_template_id=NO_PROMPT,
+                    prompt_template_id=NO_PROMPT_TEMPLATE_ID,
                     evidence_block_format=NO_EVIDENCE_BLOCK,
                 )
                 self._record(

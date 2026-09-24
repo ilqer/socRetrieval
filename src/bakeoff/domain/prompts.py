@@ -28,6 +28,10 @@ from bakeoff.domain.verdicts import Verdict
 PROMPT_TEMPLATE_ID: Final = "verdict-prompt-v2"
 """Enters the config hash (`RunConfiguration.prompt_template_id`). Change it with the wording."""
 
+NO_PROMPT_TEMPLATE_ID: Final = "no_prompt"
+"""What a verdict row names as its prompt when nothing read one: C1 and C2 decide without a
+generator, so they share a cell with the arms whatever model and prompt those were put to."""
+
 EVIDENCE_BLOCK_FORMAT: Final = "bracketed_event_id_lines"
 """Enters the config hash (`RunConfiguration.evidence_block_format`)."""
 

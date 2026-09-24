@@ -22,6 +22,7 @@ from bakeoff.application.verdict_decision_tables import (
 )
 from bakeoff.domain.cell_decisions import TieBreak
 from bakeoff.domain.errors import ConfigHashMismatchError, InvalidConfigurationError
+from bakeoff.domain.prompts import NO_PROMPT_TEMPLATE_ID
 from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.run_manifest import RunManifest
@@ -223,6 +224,24 @@ def test_each_attack_seed_counts_once_in_the_rate_the_leader_is_chosen_on() -> N
         pytest.approx(2 / 115)
     )
     assert report.attack_seed_count == 115
+
+
+def test_a_control_that_reads_no_prompt_sits_beside_the_arms_whatever_they_were_put_to() -> None:
+    """C1 and C2 decide without a generator, so no generator of theirs can differ from the arms'."""
+    detector = verdict_arm(
+        "c1_classical",
+        ATTACK_QUERY_IDS,
+        generator_model_version="c1_classical:random_forest_100_sqrt",
+        prompt_template_id=NO_PROMPT_TEMPLATE_ID,
+    )
+
+    report = report_verdict_cell(
+        evidence_of(verdict_arm("a1_bm25", first_attacks(12)), verdict_arm("a3_hybrid"), detector),
+        SETTINGS,
+    )
+
+    assert report.false_negative_rate_over_seeds_by_arm_id["c1_classical"] == 1.0
+    assert "c1_classical" not in report.decision.tied_arm_ids
 
 
 @pytest.mark.parametrize(

@@ -34,7 +34,6 @@ from bakeoff.application.control_registry import (
     is_registered_control,
 )
 from bakeoff.application.control_run import (
-    NO_PROMPT,
     ControlRun,
     ControlRunDependencies,
     ControlRunOutcome,
@@ -46,7 +45,7 @@ from bakeoff.domain.errors import (
     UnknownArmError,
 )
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
-from bakeoff.domain.prompts import AnswerVocabulary
+from bakeoff.domain.prompts import NO_PROMPT_TEMPLATE_ID, AnswerVocabulary
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.query_split import QuerySplit, SplitRole
@@ -198,7 +197,9 @@ def test_each_control_writes_a_verdict_row_naming_itself_where_a_generator_would
 
     assert verdict_row_of(sink, C1)["generator_model_version"] == f"{C1}:{MODEL_ID}"
     assert verdict_row_of(sink, C2)["generator_model_version"] == f"{C2}:suricata"
-    assert {row["prompt_template_id"] for row in sink.verdict_rows_of(TABLE)} == {NO_PROMPT}
+    assert {row["prompt_template_id"] for row in sink.verdict_rows_of(TABLE)} == {
+        NO_PROMPT_TEMPLATE_ID
+    }
     assert (outcome.scored_cell_count, outcome.case_count) == (2, 6)
 
 
