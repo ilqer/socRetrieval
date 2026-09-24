@@ -389,3 +389,20 @@ def test_a_shortcut_check_of_other_rungs_is_refused_by_name(
 
     assert refused.value.code == 2
     assert "covers rungs [360], not 36" in capsys.readouterr().err
+
+
+def test_excluded_queries_leave_every_mean_and_seed_count(
+    tmp_path: Path, queries_path: Path, shortcut_check: Path
+) -> None:
+    # Without PL-0003, where a1_bm25 scored 0.5, it scores 1.0 on every seed and every query left,
+    # and the cell has three independent seeds rather than four.
+    run = write_run(tmp_path, "run-0001", ("a1_bm25", "a2_dense"))
+    output = tmp_path / "tables.md"
+
+    arguments = report_arguments(queries_path, shortcut_check, output, run)
+    assert main([*arguments, "--exclude-queries", "PL-0003"]) == 0
+
+    markdown = output.read_text(encoding="utf-8")
+    assert "Left out of every cell: `PL-0003`." in markdown
+    assert "| a1_bm25 | 1.000 | 1.000 |" in markdown
+    assert "from 3 independent seeds" in markdown

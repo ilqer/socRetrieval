@@ -28,6 +28,7 @@ from bakeoff.adapters.shortcut_check_file import read_shortcut_check
 from bakeoff.application.decision_tables import build_cell_reports
 from bakeoff.application.verdict_decision_tables import build_verdict_cell_reports
 from bakeoff.domain.cell_decisions import CellDecision
+from bakeoff.domain.decision_tables import without_queries
 from bakeoff.domain.evidence_variants import EVIDENCE_INJECTIONS
 from bakeoff.domain.injection_comparison import compare_injections
 from bakeoff.domain.significance import SignificanceSettings
@@ -51,6 +52,12 @@ def register_report_commands(
             "the file `gold shortcuts` wrote: S3 and S4 on the rungs these runs measured. Every "
             "cell is reported with and without S4's flagged cases, so it is required"
         ),
+    )
+    tables.add_argument(
+        "--exclude-queries",
+        default=None,
+        help="comma-separated query ids to leave out of every cell, as if they were never asked; "
+        "each mean is taken again over the queries left",
     )
     tables.set_defaults(run=_tables)
 
@@ -119,12 +126,15 @@ def _add_report_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _tables(composition: Composition, arguments: argparse.Namespace) -> int:
     run_directories: list[Path] = arguments.run_directories
+    excluded = _query_ids(arguments.exclude_queries)
     recorded_cells = [
-        cell for directory in run_directories for cell in read_recorded_cells(directory)
+        without_queries(cell, excluded)
+        for directory in run_directories
+        for cell in read_recorded_cells(directory)
     ]
     reports = build_cell_reports(
         recorded_cells,
-        read_query_file(arguments.queries),
+        [query for query in read_query_file(arguments.queries) if query.query_id not in excluded],
         composition.protocol,
         read_shortcut_check(arguments.shortcut_check),
     )
@@ -132,6 +142,7 @@ def _tables(composition: Composition, arguments: argparse.Namespace) -> int:
         reports,
         [directory.name for directory in run_directories],
         SignificanceSettings.from_protocol(composition.protocol),
+        excluded,
     )
     arguments.output.write_text(markdown, encoding="utf-8", newline="\n")
     for report in reports:
@@ -242,6 +253,12 @@ def _injection(_composition: Composition, arguments: argparse.Namespace) -> int:
         )
     print(f"written: {arguments.output}")
     return 0
+
+
+def _query_ids(listed: str | None) -> tuple[str, ...]:
+    if listed is None:
+        return ()
+    return tuple(query_id.strip() for query_id in listed.split(",") if query_id.strip())
 
 
 def _decision_summary(decision: CellDecision) -> str:
