@@ -21,12 +21,12 @@ from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, build_arm, is_registered
 from bakeoff.domain.dense_queries import QUERY_INSTRUCTION_PREFIX
-from bakeoff.domain.errors import IndexBuildError
+from bakeoff.domain.errors import IndexBuildError, InvalidConfigurationError
 from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from event_builders import make_event
-from fake_embedding_model import FakeEmbeddingModel
+from fake_embedding_model import SECONDS_PER_DOCUMENT, FakeEmbeddingModel
 from fake_reranker import FakeReranker
 from fake_token_counter import FakeTokenCounter
 from query_builders import make_query
@@ -198,3 +198,85 @@ def test_a_rung_with_no_events_is_refused_rather_than_failing_inside_numpy(
 
     with pytest.raises(IndexBuildError, match="holds no events"):
         DenseArm(dependencies, {}).index(empty)
+
+
+# e2 says what the query asks for only after its first WINDOW_WORDS words, which is where the
+# fake, like a real model, stops reading.
+LONG_TAIL = " ".join(["zebracorn quokka narwhal"] * 5)
+LONG_EVENTS = (
+    make_event("e1", "09:00:00", user="alice", message="accepted password"),
+    make_event("e2", "09:01:00", user="bob", message=" ".join(["filler"] * 70) + " " + LONG_TAIL),
+    make_event("e3", "09:02:00", user="root", message="cron session opened"),
+)
+LONG_SLICE = replace(SLICE, manifest_hash="long", event_count=len(LONG_EVENTS))
+
+
+def over_long_events(protocol: ProtocolConstants) -> ArmDependencies:
+    store = InMemoryEventStore()
+    store.write(LONG_SLICE, LONG_EVENTS)
+    return replace(dependencies_of(protocol), event_store=store)
+
+
+def test_a_term_past_the_model_s_window_is_found_only_when_the_document_is_split(
+    protocol: ProtocolConstants,
+) -> None:
+    truncating = DenseArm(over_long_events(protocol), {})
+    truncating.index(LONG_SLICE)
+    splitting = DenseArm(over_long_events(protocol), {"long_document_handling": "split_max"})
+    splitting.index(LONG_SLICE)
+
+    query = asking("zebracorn quokka narwhal")
+
+    assert splitting.retrieve(query, depth=1).ranked_event_ids == ("e2",)
+    assert truncating.retrieve(query, depth=3).ranked_event_ids[-1] == "e2"
+
+
+def test_a_split_document_is_ranked_once_however_many_of_its_pieces_match(
+    protocol: ProtocolConstants,
+) -> None:
+    arm = DenseArm(over_long_events(protocol), {"long_document_handling": "split_max"})
+    arm.index(LONG_SLICE)
+
+    ranked = arm.retrieve(asking("filler zebracorn"), depth=3).ranked_event_ids
+
+    assert sorted(ranked) == ["e1", "e2", "e3"]
+
+
+def test_documents_that_fit_are_indexed_the_same_either_way(protocol: ProtocolConstants) -> None:
+    truncating = DenseArm(dependencies_of(protocol), {})
+    truncating.index(SLICE)
+    splitting = DenseArm(dependencies_of(protocol), {"long_document_handling": "split_max"})
+    splitting.index(SLICE)
+
+    for text in ("cron session opened", "password", "10.0.0.1"):
+        first = truncating.retrieve(asking(text), depth=4).evidence
+        second = splitting.retrieve(asking(text), depth=4).evidence
+        assert [(item.event_id, item.score) for item in first] == [
+            (item.event_id, item.score) for item in second
+        ]
+
+
+def test_a_split_index_counts_documents_and_pays_for_its_pieces(
+    protocol: ProtocolConstants,
+) -> None:
+    truncated = DenseArm(over_long_events(protocol), {}).index(LONG_SLICE)
+    split = DenseArm(over_long_events(protocol), {"long_document_handling": "split_max"}).index(
+        LONG_SLICE
+    )
+
+    assert truncated.document_count == split.document_count == len(LONG_EVENTS)
+    assert split.size_bytes > truncated.size_bytes
+    assert split.build_seconds > truncated.build_seconds
+
+
+def test_the_build_is_charged_what_embedding_the_rung_costs(protocol: ProtocolConstants) -> None:
+    # The table used to read 0.0 here: the vector index timed only itself, and nothing timed the
+    # embedding, which is almost all of what building a dense index costs.
+    statistics = DenseArm(dependencies_of(protocol), {}).index(SLICE)
+
+    assert statistics.build_seconds >= SECONDS_PER_DOCUMENT * len(EVENTS)
+
+
+def test_an_unknown_long_document_handling_is_refused(protocol: ProtocolConstants) -> None:
+    with pytest.raises(InvalidConfigurationError, match="long_document_handling"):
+        DenseArm(dependencies_of(protocol), {"long_document_handling": "summarise"})

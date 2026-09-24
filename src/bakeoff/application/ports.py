@@ -9,6 +9,7 @@ real implementation; see ARCHITECTURE.md section 6.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -87,6 +88,19 @@ class VectorIndex(Protocol):
     def search(self, query_vector: FloatVector, depth: int) -> tuple[ScoredDocument, ...]: ...
 
 
+@dataclass(frozen=True, slots=True)
+class DocumentEmbeddings:
+    """One vector per document, and what embedding them from nothing costs on this box.
+
+    The cost is charged even when the vectors were remembered from an earlier configuration:
+    `index_build_seconds` reports what building the index costs, not how lucky one configuration
+    was to follow another that embedded the same texts.
+    """
+
+    vectors: FloatMatrix
+    embedding_seconds: float
+
+
 class EmbeddingModel(Protocol):
     """Swapped across devices and for a deterministic fake in tests."""
 
@@ -96,9 +110,17 @@ class EmbeddingModel(Protocol):
     @property
     def dimensions(self) -> int: ...
 
-    def embed_documents(self, texts: Sequence[str]) -> FloatMatrix: ...
+    def embed_documents(self, texts: Sequence[str]) -> DocumentEmbeddings: ...
 
     def embed_query(self, text: str, instruction_prefix: str | None) -> FloatVector: ...
+
+    def pieces_within_window(self, texts: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+        """Each text cut into consecutive pieces that each fit the model's input window.
+
+        A text that already fits comes back whole, as a single piece. Only the model's own
+        tokeniser knows where its window ends, so the cut is the model's to make.
+        """
+        ...
 
 
 class Reranker(Protocol):

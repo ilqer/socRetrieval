@@ -17,6 +17,7 @@ from types import MappingProxyType
 from bakeoff import __version__
 from bakeoff.adapters.ait_lds_corpus_loader import AitLdsCorpusLoader
 from bakeoff.adapters.bm25s_lexical_index import Bm25sLexicalIndex, Bm25sOptions
+from bakeoff.adapters.cached_embedding_model import CachedEmbeddingModel
 from bakeoff.adapters.corpora_file import (
     CORPORA_FILE_NAME,
     CorpusManifestEntry,
@@ -162,13 +163,24 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
         """Exact and flat, so nothing here is configurable: `dense.search_type` is frozen."""
         return NumpyVectorIndex()
 
+    embedding_model_by_id: dict[str, EmbeddingModel] = {}
+
     def new_embedding_model(options: Mapping[str, ProtocolValue]) -> EmbeddingModel:
+        """One per model for everything these dependencies build: the weights load once, and
+        each distinct document text is embedded once (`cached_embedding_model`)."""
         protocol = composition.protocol
-        chosen = options.get("embedding_model") or protocol.require_text("dense.embedding_model")
-        return SentenceTransformerEmbeddingModel(
-            model_id=str(chosen),
-            dimensions=protocol.require_integer("dense.vector_dimensions"),
+        chosen = str(
+            options.get("embedding_model") or protocol.require_text("dense.embedding_model")
         )
+        if chosen not in embedding_model_by_id:
+            embedding_model_by_id[chosen] = CachedEmbeddingModel(
+                SentenceTransformerEmbeddingModel(
+                    model_id=chosen,
+                    dimensions=protocol.require_integer("dense.vector_dimensions"),
+                    clock=composition.clock,
+                )
+            )
+        return embedding_model_by_id[chosen]
 
     def new_reranker(options: Mapping[str, ProtocolValue]) -> Reranker:
         protocol = composition.protocol

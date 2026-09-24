@@ -76,14 +76,18 @@ class HybridArm:
         self._lexical = self._new_lexical_index(self._options)
         self._vectors = self._new_vector_index(self._options)
         lexical_statistics = self._lexical.build(self._rung.indexed_documents())
-        vector_statistics = self._vectors.build(
-            self._rung.document_ids, self._model.embed_documents(self._rung.texts)
-        )
+        embedded = self._model.embed_documents(self._rung.texts)
+        started_seconds = self._clock.monotonic_seconds()
+        vector_statistics = self._vectors.build(self._rung.document_ids, embedded.vectors)
+        vector_build_seconds = self._clock.monotonic_seconds() - started_seconds
         # One arm, one index, as far as the results table is concerned: the two legs are part of
-        # what A3 is, so their cost is reported together rather than as two half-arms.
+        # what A3 is, so their cost is reported together rather than as two half-arms. The dense
+        # leg's cost is its embedding (`DocumentEmbeddings`), charged even when remembered.
         return IndexStatistics(
             document_count=lexical_statistics.document_count,
-            build_seconds=lexical_statistics.build_seconds + vector_statistics.build_seconds,
+            build_seconds=lexical_statistics.build_seconds
+            + embedded.embedding_seconds
+            + vector_build_seconds,
             size_bytes=lexical_statistics.size_bytes + vector_statistics.size_bytes,
         )
 

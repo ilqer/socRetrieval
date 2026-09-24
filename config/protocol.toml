@@ -153,6 +153,12 @@ sweep = [true, false]
 status = "benchmark_variable"
 source = "§3 r10 · sources conflict: -12.30% on technical prose, +14.72% on code [2604.17778]; logs sit between. Sweep on/off per class"
 
+[dense.long_document_handling]
+value = "truncate"
+sweep = ["truncate", "split_max"]
+status = "benchmark_variable"
+source = "Added 2026-09-24 [our inference] · entity session windows have no size cap: at 100k up to 1.07M Qwen3 tokens and 4-8 documents over the model's 32,768-token window, 3 at 10k, none at 1k. truncate lets the model read only its window (what the library does silently); split_max cuts window-sized pieces and scores a document as its best piece, after MaxP (Dai and Callan, SIGIR 2019). No log-retrieval source measures either, so A2 sweeps both"
+
 [dense.query_rewriting]
 value = "off"
 status = "frozen"
