@@ -614,3 +614,37 @@ def test_an_injection_and_question_only_are_refused_together(
 
     assert refused.value.code == 2
     assert "not allowed with argument" in capsys.readouterr().err
+
+
+def test_arms_and_rungs_narrow_the_plan_to_what_is_run(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Left in, the ranked arm would need a selection this run is not handed."""
+    served_by(monkeypatch, LeavingGenerator())
+    plan = prepared.plan_file(
+        "two_arms.toml",
+        "corpus_id = 'fixture'\nrung_sizes = [24, 36]\nquery_classes = ['POINT_LOOKUP']\n\n"
+        f"[[arms]]\narm_id = '{ARM_ID}'\n\n[[arms]]\narm_id = '{WITHOUT_RANKED_LIST}'\n",
+    )
+
+    narrowing = ("--arms", WITHOUT_RANKED_LIST, "--rung-sizes", "36")
+    assert main(prepared.served(*narrowing, plan=plan)) == 0
+
+    err = capsys.readouterr().err
+    assert f"narrowed by --arms to ['{WITHOUT_RANKED_LIST}']" in err
+    assert "narrowed by --rung-sizes to [36]" in err
+    (run,) = committed_runs(prepared.runs_root)
+    rows = pq.read_table(run / "verdict" / TABLE).to_pylist()
+    assert {row["arm_id"] for row in rows} == {WITHOUT_RANKED_LIST}
+    assert sorted(path.name for path in (run / "verdict").iterdir()) == [TABLE]
+
+
+@pytest.mark.parametrize(("flag", "value"), [("--arms", "a9_unheard_of"), ("--rung-sizes", "48")])
+def test_arms_and_rungs_never_widen_the_plan(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str], flag: str, value: str
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served("--selection", str(prepared.selection), flag, value))
+
+    assert refused.value.code == 2
+    assert "never widens" in capsys.readouterr().err
