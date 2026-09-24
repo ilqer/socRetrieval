@@ -145,6 +145,71 @@ rules floor) and writes the same `verdict/` and `verdict_per_case/` tables, with
 no selection. Each case is judged by a forest fitted only on the windows before it, never on a
 window a reporting query is anchored in. It prints C1's shortcut check and C2's alert count.
 
+## Running the full study
+
+This section is for running every measurement in `results/` again on one GPU machine. The reported
+runs used a Windows 11 desktop with an RTX 5070 Ti (16 GB); the times below are from that machine.
+
+**You need**
+- An NVIDIA GPU with 16 GB of memory and a current driver. The embedding and reranker arms refuse
+  to fall back to the CPU (`scripts/windows/gpu_preflight.py` checks this before a run).
+- Python 3.12 with [uv](https://docs.astral.sh/uv/), and [Ollama](https://ollama.com) 0.12.11 or
+  newer to serve the language models.
+- About 10 GB of free disk for the corpus, the rungs, the indexes and the runs, plus room for the
+  models (the three Ollama models and the Hugging Face models, roughly 40 GB).
+
+**Set up**
+
+```bash
+uv sync --all-groups --all-extras        # torch comes from the CUDA 13.0 index on Windows and Linux
+uv run --no-sync python scripts/windows/gpu_preflight.py   # must print the GPU name and "matmul ok True"
+```
+
+After the first sync, always use `uv run --no-sync`: a plain `uv run` syncs without the extras and
+removes torch. On Windows, Smart App Control can block unsigned executables such as `bakeoff.exe`
+and `lint-imports.exe`; the scripts therefore call the CLI as
+`python -c "import sys; from bakeoff.entrypoints.cli import main; sys.exit(main())"`.
+
+**Language models.** Ollama's default 4,096-token context silently cuts long prompts, so serve each
+model from the Modelfiles in `config/ollama/`, under the names the plans use:
+
+```bash
+ollama pull qwen3:8b && ollama create qwen3-8b -f config/ollama/qwen3-8b-32k.Modelfile
+ollama pull qwen3.5:9b && ollama create qwen3.5-9b -f config/ollama/qwen3.5-9b-32k.Modelfile
+ollama pull qwen3:14b && ollama create qwen3-14b -f config/ollama/qwen3-14b-16k.Modelfile
+ollama show qwen3-8b --parameters        # must show num_ctx 32768
+```
+
+The embedding and reranker models (Qwen3-Embedding, Qwen3-Reranker) download from Hugging Face on
+first use. Unload the Ollama model before a retrieval sweep: both do not fit on a 16 GB card at once.
+
+**Run order.** `D` is the data root, `Q=ground_truth/ait_lds_queries.jsonl`,
+`S=ground_truth/ait_lds_split.json`, and `IN="--corpus ait_lds --data-root $D --queries $Q --split $S"`.
+
+| # | What | Command | Time |
+|---|---|---|---|
+| 1 | Download AIT-LDS, check digests | `scripts/windows/fetch_ait.ps1`, then `bakeoff corpus fetch --corpus ait_lds --data-root $D` | network |
+| 2 | Build the 1k / 10k / 100k rungs | `bakeoff corpus build --corpus ait_lds --data-root $D --queries $Q` | 13 min |
+| 3 | Validate the ground truth | `bakeoff gold validate ... --split $S` with the floors in `scripts/windows/run_pipeline.ps1` | seconds |
+| 4 | Embedding model at 1k | `bakeoff run sweep $IN --report --json --plan config/sweeps/ait_lds_embedding_model_1k.toml` | 4 min |
+| 5 | Retrieval sweep 1k, then 10k / 100k | `bakeoff run sweep $IN --report --json --plan config/sweeps/ait_lds_mode_r_1k.toml`, then `.../ait_lds_mode_r.toml` | 2 min, 2.5-3 h |
+| 6 | Verdicts on the retrieval arms' evidence | `bakeoff run verdicts $IN --plan <plan> --selection <step 5 json> ...` (see Mode E) | 3 min, 1.5 h |
+| 7 | Verdicts for whole-sample and agent arms | `bakeoff run verdicts $IN --plan config/sweeps/ait_lds_mode_e_1k.toml`, then `ait_lds_mode_e.toml` | 10 min, 2 h |
+| 8 | Classical and rules baselines | `bakeoff run controls $IN --plan config/sweeps/ait_lds_controls_1k.toml` (CPU) | seconds |
+| 9 | Verdict step on the oracle's evidence | select with `ait_lds_oracle_mode_e_10k.toml`, then one `run verdicts` per model and prompt | 6-30 min each |
+| 10 | Embedding size and extended sweep at 10k | `run sweep` with `ait_lds_embedding_model_10k.toml`, `ait_lds_mode_r_extended.toml` | 1 h, 5-6 h |
+
+`scripts/windows/run_pipeline.ps1` (steps 1-5) and `scripts/windows/mode_e.ps1` (steps 6-10) are
+the exact scripts behind the reported runs, with every flag, the Ollama handling and resume after a
+failed verdict step (`--resume-from <generation trail>`). They expect the data root at
+`$HOME\bakeoff-data` and the environment at `$HOME\.venvs\socRetrieval`; change the paths at the
+top of each script for another machine. `keep_awake.ps1` stops Windows sleeping during a long run.
+
+**Reports.** Every run writes under `<data root>/runs/run-<UTC time>/`. The tables in `results/`
+come from `bakeoff report tables` (retrieval, with `--shortcut-check`), `bakeoff report verdicts`
+(end to end) and `bakeoff report verdict-steps` (verdict-step variants), each over the run
+directories named at the top of the result file.
+
 ## Data
 
 Corpora are **not** stored in this repository and are not downloaded by the test suite. The whole
