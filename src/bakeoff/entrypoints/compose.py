@@ -103,6 +103,7 @@ def register_every_arm() -> None:
         long_context_arm,
         oracle_arm,
         shortcut_arms,
+        template_signature_arm,
         text_to_query_arm,
     )
 
