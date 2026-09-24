@@ -1,5 +1,6 @@
 """`bakeoff report tables` and `bakeoff report verdicts`: the Phase 4 decision tables in mode R and
-mode E, from one or more committed runs.
+mode E, from one or more committed runs. `bakeoff report verdict-steps` sets verdict runs side by
+side that differ in the verdict step (prompt, model, reasoning) rather than in retrieval.
 
 Reads what a run committed, decides every cell with the paired tests, and writes Markdown. Nothing
 is measured again, so it runs on the laptop as well as the box, against a copy of the run
@@ -12,14 +13,20 @@ import argparse
 from pathlib import Path
 
 from bakeoff.adapters.markdown_decision_tables import render_decision_tables
+from bakeoff.adapters.markdown_verdict_step_tables import render_verdict_step_tables
 from bakeoff.adapters.markdown_verdict_tables import render_verdict_decision_tables
 from bakeoff.adapters.query_record import read_query_file
-from bakeoff.adapters.run_results_files import read_recorded_cells, read_recorded_verdict_cells
+from bakeoff.adapters.run_results_files import (
+    read_recorded_cells,
+    read_recorded_verdict_cells,
+    read_verdict_step_arms,
+)
 from bakeoff.adapters.shortcut_check_file import read_shortcut_check
 from bakeoff.application.decision_tables import build_cell_reports
 from bakeoff.application.verdict_decision_tables import build_verdict_cell_reports
 from bakeoff.domain.cell_decisions import CellDecision
 from bakeoff.domain.significance import SignificanceSettings
+from bakeoff.domain.verdict_step_comparison import compare_verdict_steps
 from bakeoff.entrypoints.compose import Composition
 
 
@@ -47,6 +54,26 @@ def register_report_commands(
     )
     _add_report_arguments(verdicts)
     verdicts.set_defaults(run=_verdicts)
+
+    verdict_steps = actions.add_parser(
+        "verdict-steps",
+        help="set verdict runs side by side that vary the verdict step, one run per variant",
+    )
+    _add_report_arguments(verdict_steps)
+    verdict_steps.add_argument(
+        "--arm-id",
+        dest="arm_ids",
+        action="append",
+        default=None,
+        help="repeatable; only these arms of each run (default: every arm)",
+    )
+    verdict_steps.add_argument(
+        "--baseline",
+        default=None,
+        metavar="RUN_ID:ARM_ID",
+        help="the variant every other one is paired against (default: each cell's first row)",
+    )
+    verdict_steps.set_defaults(run=_verdict_steps)
 
 
 def _add_report_arguments(parser: argparse.ArgumentParser) -> None:
@@ -126,6 +153,30 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             else ""
         )
         print(f"{report.evidence.cell_id}  {_decision_summary(report.decision)}{leader}{power}")
+    print(f"written: {arguments.output}")
+    return 0
+
+
+def _verdict_steps(_composition: Composition, arguments: argparse.Namespace) -> int:
+    run_directories: list[Path] = arguments.run_directories
+    arm_ids: list[str] | None = arguments.arm_ids
+    arms = [
+        arm
+        for directory in run_directories
+        for arm in read_verdict_step_arms(directory)
+        if arm_ids is None or arm.arm_id in arm_ids
+    ]
+    cluster_id_by_query_id = {
+        query.query_id: query.cluster_id for query in read_query_file(arguments.queries)
+    }
+    cells = compare_verdict_steps(arms, cluster_id_by_query_id, arguments.baseline)
+    markdown = render_verdict_step_tables(cells, [directory.name for directory in run_directories])
+    arguments.output.write_text(markdown, encoding="utf-8", newline="\n")
+    for cell in cells:
+        print(
+            f"{cell.corpus_id}/{cell.query_class.value}/{cell.rung_size}  "
+            f"{len(cell.rows)} variants, baseline {cell.baseline_key or 'absent'}"
+        )
     print(f"written: {arguments.output}")
     return 0
 
