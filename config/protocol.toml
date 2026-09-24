@@ -616,6 +616,11 @@ value = 2.0
 status = "frozen"
 source = "§4.6 · a difference smaller than twice the measured run-to-run SD is reported as a tie"
 
+[significance.minimum_detectable_difference_power]
+value = 0.80
+status = "frozen"
+source = "§4.4 power rule [our inference] · MDD ≈ 2.8·√(q/n) at α = 0.05 two-sided and 80% power, 2.8 being z(0.975) + z(0.80). A cell whose class the corpus cannot supply reports 'underpowered: minimum detectable difference = X' rather than padding its seeds"
+
 [significance.win_rule]
 value = "confidence_interval_excludes_zero_against_every_other_arm"
 status = "frozen"

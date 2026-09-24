@@ -78,6 +78,7 @@ select = [
 "src/bakeoff/entrypoints/corpus_commands.py" = ["T20"]
 "src/bakeoff/entrypoints/gold_commands.py" = ["T20"]
 "src/bakeoff/entrypoints/sweep_commands.py" = ["T20"]
+"src/bakeoff/entrypoints/report_commands.py" = ["T20"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

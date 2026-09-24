@@ -17,7 +17,12 @@ from bakeoff.domain.significance import (
     SignificanceSettings,
 )
 
-SETTINGS = SignificanceSettings(alpha=0.05, bootstrap_resamples=2000, bootstrap_seed=20260921)
+SETTINGS = SignificanceSettings(
+    alpha=0.05,
+    bootstrap_resamples=2000,
+    bootstrap_seed=20260921,
+    minimum_detectable_difference_power=0.80,
+)
 
 
 def cell_of(

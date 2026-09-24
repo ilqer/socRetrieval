@@ -12,7 +12,8 @@ import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from math import comb
+from math import comb, sqrt
+from statistics import NormalDist, stdev
 
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.protocol import ProtocolConstants
@@ -40,10 +41,15 @@ class SignificanceSettings:
     alpha: float
     bootstrap_resamples: int
     bootstrap_seed: int
+    minimum_detectable_difference_power: float
 
     def __post_init__(self) -> None:
         if not 0.0 < self.alpha < 1.0:
             raise InvalidConfigurationError(f"alpha {self.alpha} is outside (0, 1)")
+        if not 0.0 < self.minimum_detectable_difference_power < 1.0:
+            raise InvalidConfigurationError(
+                f"power {self.minimum_detectable_difference_power} is outside (0, 1)"
+            )
         if self.bootstrap_resamples < 1:
             raise InvalidConfigurationError("a bootstrap draws at least one resample")
 
@@ -64,6 +70,9 @@ class SignificanceSettings:
             alpha=protocol.require_decimal("significance.alpha"),
             bootstrap_resamples=protocol.require_integer("significance.bootstrap_resamples"),
             bootstrap_seed=protocol.require_integer("significance.bootstrap_seed"),
+            minimum_detectable_difference_power=protocol.require_decimal(
+                "significance.minimum_detectable_difference_power"
+            ),
         )
 
 
@@ -305,6 +314,30 @@ def _bootstrap_p_value(resampled_means: Sequence[float], resample_count: int) ->
     at_or_below = sum(1 for difference in resampled_means if difference <= 0.0)
     at_or_above = sum(1 for difference in resampled_means if difference >= 0.0)
     return min(1.0, 2 * (min(at_or_below, at_or_above) + 1) / (resample_count + 1))
+
+
+def minimum_detectable_difference(
+    cell: CellMeasurements, arm_id: str, against_arm_id: str, settings: SignificanceSettings
+) -> float:
+    """The smallest true difference between two arms that this cell's seeds would detect.
+
+    Protocol 4.4: (z at 1 - alpha/2 plus z at the power) times the standard deviation of the
+    per-cluster paired differences, over the square root of the cluster count. For a binary metric
+    that deviation is sqrt(q - d**2), with q the discordant share and d the mean difference, which
+    is 4.4's sqrt(q/n) rule when the arms differ little. It reads the spread this cell measured
+    rather than a planning guess, so it says what this cell could have told apart.
+    """
+    differences = tuple(_difference_by_cluster_id(cell, arm_id, against_arm_id).values())
+    if len(differences) < 2:
+        raise InvalidConfigurationError(
+            f"{cell.metric_name}: a spread needs two seed clusters, and {cell.cell_id} holds "
+            f"{len(differences)}"
+        )
+    z_score_at = NormalDist().inv_cdf
+    z_sum = z_score_at(1.0 - settings.alpha / 2.0) + z_score_at(
+        settings.minimum_detectable_difference_power
+    )
+    return z_sum * stdev(differences) / sqrt(len(differences))
 
 
 def holm_bonferroni_significance[Comparison](

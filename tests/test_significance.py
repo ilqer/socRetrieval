@@ -21,10 +21,16 @@ from bakeoff.domain.significance import (
     compare_paired_arms,
     exact_mcnemar_p_value,
     holm_bonferroni_significance,
+    minimum_detectable_difference,
     paired_bootstrap_interval,
 )
 
-SETTINGS = SignificanceSettings(alpha=0.05, bootstrap_resamples=2000, bootstrap_seed=20260921)
+SETTINGS = SignificanceSettings(
+    alpha=0.05,
+    bootstrap_resamples=2000,
+    bootstrap_seed=20260921,
+    minimum_detectable_difference_power=0.80,
+)
 
 
 def cell_of(
@@ -272,3 +278,54 @@ def test_one_arm_measured_twice_in_a_cell_is_refused() -> None:
                 PerArmMeasurements(arm_id="a1_bm25", value_by_query_id={"q1": 0.9}),
             ),
         )
+
+
+# ---- the minimum detectable difference (protocol 4.4) -------------------------------------------
+
+
+def test_the_minimum_detectable_difference_reads_the_spread_of_the_paired_differences() -> None:
+    # per-cluster differences 0.1, 0.3, 0.1, 0.3: sample SD = sqrt(4 x 0.01 / 3) = 0.1154700538
+    # standard error = 0.1154700538 / sqrt(4) = 0.0577350269
+    # z(0.975) + z(0.80) = 1.9599639845 + 0.8416212336 = 2.8015852181
+    # MDD = 2.8015852181 x 0.0577350269 = 0.1617496...
+    cell = cell_of(
+        MetricScale.CONTINUOUS,
+        {
+            "a1_bm25": {"q1": 0.6, "q2": 0.8, "q3": 0.6, "q4": 0.8},
+            "a2_dense": {"q1": 0.5, "q2": 0.5, "q3": 0.5, "q4": 0.5},
+        },
+    )
+
+    assert minimum_detectable_difference(cell, "a1_bm25", "a2_dense", SETTINGS) == pytest.approx(
+        2.8015852181 * 0.0577350269, abs=1e-9
+    )
+
+
+def test_the_minimum_detectable_difference_counts_seeds_not_paraphrases() -> None:
+    """Two paraphrases of q1 are one seed: counted twice they would shrink the MDD by a seed that
+    was never independent."""
+    by_cluster = cell_of(
+        MetricScale.CONTINUOUS,
+        {
+            "a1_bm25": {"q1a": 0.6, "q1b": 0.6, "q2": 0.8, "q3": 0.6, "q4": 0.8},
+            "a2_dense": {"q1a": 0.5, "q1b": 0.5, "q2": 0.5, "q3": 0.5, "q4": 0.5},
+        },
+        {"q1a": "q1", "q1b": "q1", "q2": "q2", "q3": "q3", "q4": "q4"},
+    )
+
+    assert minimum_detectable_difference(
+        by_cluster, "a1_bm25", "a2_dense", SETTINGS
+    ) == pytest.approx(2.8015852181 * 0.0577350269, abs=1e-9)
+
+
+def test_a_minimum_detectable_difference_needs_two_seeds_to_have_a_spread() -> None:
+    cell = cell_of(MetricScale.CONTINUOUS, {"a1_bm25": {"q1": 0.6}, "a2_dense": {"q1": 0.5}})
+
+    with pytest.raises(InvalidConfigurationError, match="two seed clusters"):
+        minimum_detectable_difference(cell, "a1_bm25", "a2_dense", SETTINGS)
+
+
+def test_the_power_comes_from_the_protocol(protocol: ProtocolConstants) -> None:
+    settings = SignificanceSettings.from_protocol(protocol)
+
+    assert settings.minimum_detectable_difference_power == pytest.approx(0.80)

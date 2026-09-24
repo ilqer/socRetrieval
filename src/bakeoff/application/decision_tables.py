@@ -1,0 +1,106 @@
+"""The Phase 4 tables, from what reported runs recorded (protocol 4.8).
+
+Cells come from any number of runs, because a corpus's rungs are swept by more than one plan, but
+one arm is measured once per cell: two measurements of one arm in one cell would hand the
+multiplicity correction an arm compared against itself, and nothing here picks between them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from bakeoff.application.ground_truth_validation import GroundTruthTargets
+from bakeoff.application.retrieval_sweep import SELECTION_METRIC_PATH
+from bakeoff.domain.decision_tables import (
+    ArmInCell,
+    CellEvidence,
+    CellReport,
+    RecordedArm,
+    RecordedCell,
+    report_cell,
+)
+from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.protocol import ProtocolConstants
+from bakeoff.domain.queries import EvaluationQuery, QueryClass
+from bakeoff.domain.significance import SignificanceSettings
+
+type _CellKey = tuple[str, QueryClass, int]
+
+
+def build_cell_reports(
+    recorded_cells: Sequence[RecordedCell],
+    queries: Sequence[EvaluationQuery],
+    protocol: ProtocolConstants,
+) -> tuple[CellReport, ...]:
+    """One report per corpus x class x rung, in class order and then rung order."""
+    settings = SignificanceSettings.from_protocol(protocol)
+    targets = GroundTruthTargets.from_protocol(protocol)
+    metric_by_class = protocol.require_mapping(SELECTION_METRIC_PATH)
+    cluster_id_by_query_id = {query.query_id: query.cluster_id for query in queries}
+    class_order = {query_class: position for position, query_class in enumerate(QueryClass)}
+
+    reports: list[CellReport] = []
+    arms_by_cell = _arms_by_cell(recorded_cells)
+    for key in sorted(arms_by_cell, key=lambda key: (key[0], class_order[key[1]], key[2])):
+        corpus_id, query_class, rung_size = key
+        metric_name = metric_by_class.get(query_class.value)
+        if not isinstance(metric_name, str):
+            raise InvalidConfigurationError(
+                f"{SELECTION_METRIC_PATH} names no metric for {query_class.value}"
+            )
+        evidence = CellEvidence(
+            corpus_id=corpus_id,
+            query_class=query_class,
+            rung_size=rung_size,
+            metric_name=metric_name,
+            arms=tuple(_on_metric(arm, metric_name, key) for arm in arms_by_cell[key]),
+            cluster_id_by_query_id=cluster_id_by_query_id,
+            independent_seed_count=len(
+                {
+                    query.cluster_id
+                    for query in queries
+                    if query.corpus_id == corpus_id
+                    and query.query_class is query_class
+                    and query.minimum_rung <= rung_size
+                }
+            ),
+            minimum_seed_count=targets.minimum_cases_per_class,
+        )
+        reports.append(report_cell(evidence, settings))
+    return tuple(reports)
+
+
+def _arms_by_cell(recorded_cells: Sequence[RecordedCell]) -> dict[_CellKey, list[RecordedArm]]:
+    arms_by_cell: dict[_CellKey, list[RecordedArm]] = {}
+    for cell in recorded_cells:
+        key = (cell.corpus_id, cell.query_class, cell.rung_size)
+        arms = arms_by_cell.setdefault(key, [])
+        for arm in cell.arms:
+            if any(recorded.arm_id == arm.arm_id for recorded in arms):
+                raise InvalidConfigurationError(
+                    f"{arm.arm_id} was measured twice in {_cell_id(key)}; pass one run per cell"
+                )
+            arms.append(arm)
+    return arms_by_cell
+
+
+def _on_metric(arm: RecordedArm, metric_name: str, key: _CellKey) -> ArmInCell:
+    if (
+        metric_name not in arm.mean_by_metric_name
+        or metric_name not in arm.value_by_query_id_by_metric_name
+    ):
+        raise InvalidConfigurationError(
+            f"{arm.arm_id} in {_cell_id(key)} recorded no {metric_name}, the class's primary metric"
+        )
+    return ArmInCell(
+        arm_id=arm.arm_id,
+        primary_metric_mean=arm.mean_by_metric_name[metric_name],
+        p95_latency_ms=arm.p95_latency_ms,
+        index_build_seconds=arm.index_build_seconds,
+        value_by_query_id=arm.value_by_query_id_by_metric_name[metric_name],
+    )
+
+
+def _cell_id(key: _CellKey) -> str:
+    corpus_id, query_class, rung_size = key
+    return f"{corpus_id}/{query_class.value}/{rung_size}"
