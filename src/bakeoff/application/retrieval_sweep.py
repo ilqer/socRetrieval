@@ -43,7 +43,7 @@ from bakeoff.domain.gold import GoldSet, compute_gold
 from bakeoff.domain.hashing import canonical_digest
 from bakeoff.domain.metrics import QueryOutcome, RetrievalMetrics, ScoringRequest
 from bakeoff.domain.pipeline_stages import Stage, StageCache, StagedPipeline
-from bakeoff.domain.protocol import ProtocolValue
+from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass, digest_of_queries
 from bakeoff.domain.query_split import QuerySplit, SplitRole
 from bakeoff.domain.result_rows import retrieval_result_row
@@ -365,6 +365,7 @@ class RetrievalSweep:
             digest=canonical_digest(
                 {
                     "slice": _slice_identity(self._corpus_slice(plan, rung_size)),
+                    "protocol": _protocol_identity(self._dependencies.arms.protocol),
                     "query_class": query_class.value,
                     "split_role": role.value,
                     "queries": digest_of_queries(queries),
@@ -443,6 +444,20 @@ class RetrievalSweep:
                 f"{SELECTION_METRIC_PATH} names no metric for {query_class.value}"
             )
         return metric_name
+
+
+def _protocol_identity(protocol: ProtocolConstants) -> str:
+    """Every protocol value and the version, for the cell digest a resumed sweep reuses by.
+
+    The config hash names only the protocol values a run configuration carries, while tokenising,
+    chunking, top-k and metric depths change a score as surely. A trail taken under another protocol
+    is therefore measured again rather than reused, whether or not its version was bumped."""
+    return canonical_digest(
+        {
+            "version": protocol.version,
+            "values": {path: entry.value for path, entry in sorted(protocol.entries.items())},
+        }
+    )
 
 
 def _slice_identity(corpus_slice: CorpusSlice) -> Mapping[str, ProtocolValue]:

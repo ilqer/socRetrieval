@@ -682,3 +682,38 @@ def test_reporting_is_measured_again_from_a_trail_that_holds_it(
     assert len(arms_built.in_order) - built_before == 1
     outcome_rows = sink.query_outcome_rows_of(f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}")
     assert {row["query_id"] for row in outcome_rows} == {"q3", "q4"}
+
+
+def protocol_bumped(protocol: ProtocolConstants) -> ProtocolConstants:
+    return replace(protocol, version="2.0.0")
+
+
+def protocol_with_one_value_changed(protocol: ProtocolConstants) -> ProtocolConstants:
+    """A value no run configuration carries, under the same version: exactly the edit a version
+    check alone would let through."""
+    path = "ground_truth.null_case_share_target"
+    entry = protocol.entries[path]
+    return replace(protocol, entries=dict(protocol.entries) | {path: replace(entry, value=0.2)})
+
+
+@pytest.mark.usefixtures("arms_built")
+@pytest.mark.parametrize("changed", [protocol_bumped, protocol_with_one_value_changed])
+def test_a_trail_taken_under_another_protocol_is_measured_again(
+    composition: Composition, changed: Callable[[ProtocolConstants], ProtocolConstants]
+) -> None:
+    """The config hash carries only some protocol values; tokenising, chunking and metric depths
+    change a score as well, so the cell digest carries the whole protocol."""
+    plan = plan_of(0, 1, 2, 3)
+    earlier = recorded_on(trail_of_an_uninterrupted_sweep(composition, plan))
+    dependencies = dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink())
+    sweep = RetrievalSweep(
+        replace(
+            dependencies,
+            arms=replace(dependencies.arms, protocol=changed(composition.protocol)),
+            earlier_measurements=earlier,
+        )
+    )
+
+    sweep.select(plan)
+
+    assert (sweep.reused_configuration_count, sweep.measured_configuration_count) == (0, 4)
