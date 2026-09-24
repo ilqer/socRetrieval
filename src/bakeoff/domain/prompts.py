@@ -9,6 +9,14 @@ Where an answer is a label rather than a value the events hold (the steps of a c
 that repeat a technique), the prompt lists the names the corpus uses (`AnswerVocabulary`). Scoring
 an answer set against names the model was never told would measure its guessing of a vocabulary,
 not its reading of the evidence.
+
+**The template is chosen per run, and v2 stays the default** (`PromptTemplate`). Shown exactly the
+gold events (C0), Qwen3-8B at temperature 0 answered the question right yet labelled 8 of 10
+attacks benign. v2 asks for the keys in `Verdict`'s own order, `classification` first, so the
+model commits to a label before it writes its rationale or chooses its evidence. v3 asks for the
+same keys with the rationale first and the classification last, and says so; v4 adds a triage
+definition of malicious. Every template asks for every field of `Verdict` and no other, so one
+parser reads each template's reply: a JSON object's keys have no order.
 """
 
 from __future__ import annotations
@@ -26,7 +34,11 @@ from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.verdicts import Verdict
 
 PROMPT_TEMPLATE_ID: Final = "verdict-prompt-v2"
-"""Enters the config hash (`RunConfiguration.prompt_template_id`). Change it with the wording."""
+"""The default template's id. Each template's id enters the config hash
+(`RunConfiguration.prompt_template_id`). Change it with the wording."""
+
+RATIONALE_FIRST_PROMPT_TEMPLATE_ID: Final = "verdict-prompt-v3"
+TRIAGE_PROMPT_TEMPLATE_ID: Final = "verdict-prompt-v4"
 
 NO_PROMPT_TEMPLATE_ID: Final = "no_prompt"
 """What a verdict row names as its prompt when nothing read one: C1 and C2 decide without a
@@ -46,6 +58,61 @@ _FIELD_DESCRIPTIONS: Final[Mapping[str, str]] = {
     "answer_set": "the answer itself, as the question below asks for it",
     "rationale": "one or two sentences on how the cited events answer the question",
     "has_abstained": "true when the events do not answer the question",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class PromptTemplate:
+    """One wording of the verdict prompt, named by the id a run records and hashes."""
+
+    template_id: str
+    reply_key_order: tuple[str, ...]
+    """The order the schema block lists `Verdict`'s fields in: every one of them, each once."""
+    key_order_instruction: str | None = None
+    """Said after the list when the model is to write the keys in the order listed."""
+    classification_rule: str | None = None
+    """A rule of its own on what to call malicious, after the rules on citing and abstaining."""
+
+
+DEFAULT_PROMPT_TEMPLATE: Final = PromptTemplate(
+    template_id=PROMPT_TEMPLATE_ID, reply_key_order=tuple(field.name for field in fields(Verdict))
+)
+
+RATIONALE_FIRST_PROMPT_TEMPLATE: Final = PromptTemplate(
+    template_id=RATIONALE_FIRST_PROMPT_TEMPLATE_ID,
+    reply_key_order=(
+        "rationale",
+        "cited_event_ids",
+        "answer_set",
+        "has_abstained",
+        "confidence",
+        "classification",
+    ),
+    key_order_instruction=(
+        "Write the keys in the order listed, rationale first and classification last."
+    ),
+)
+
+TRIAGE_PROMPT_TEMPLATE: Final = PromptTemplate(
+    template_id=TRIAGE_PROMPT_TEMPLATE_ID,
+    reply_key_order=RATIONALE_FIRST_PROMPT_TEMPLATE.reply_key_order,
+    key_order_instruction=RATIONALE_FIRST_PROMPT_TEMPLATE.key_order_instruction,
+    classification_rule=(
+        "- classification is a triage call: set it to malicious when the activity the question "
+        "asks about is part of an intrusion (reconnaissance such as scans, traceroutes, "
+        "enumeration or bursts of failed or not-found requests; exploitation; credential misuse; "
+        "privilege escalation; lateral movement; persistence; exfiltration), even when each line "
+        "alone looks routine. Set it to benign when it is ordinary operation."
+    ),
+)
+
+PROMPT_TEMPLATES: Final[Mapping[str, PromptTemplate]] = {
+    template.template_id: template
+    for template in (
+        DEFAULT_PROMPT_TEMPLATE,
+        RATIONALE_FIRST_PROMPT_TEMPLATE,
+        TRIAGE_PROMPT_TEMPLATE,
+    )
 }
 
 
@@ -83,37 +150,52 @@ def digest_of_prompt(prompt: Prompt) -> str:
     return hashlib.sha256(prompt.full_text.encode("utf-8")).hexdigest()
 
 
-def verdict_schema_block() -> str:
-    """The reply format, read off `Verdict`'s own fields and types."""
+def verdict_schema_block(template: PromptTemplate = DEFAULT_PROMPT_TEMPLATE) -> str:
+    """The reply format, read off `Verdict`'s own fields and types in the template's order.
+
+    A template that leaves a field out, or names one `Verdict` does not have, is refused: the
+    parser requires every field and allows no other, so the model would be asked for a reply that
+    can never be read.
+    """
     hints = typing.get_type_hints(Verdict)
+    field_names = [field.name for field in fields(Verdict)]
+    if sorted(template.reply_key_order) != sorted(field_names):
+        raise InvalidConfigurationError(
+            f"{template.template_id} asks for {list(template.reply_key_order)}, not each of "
+            f"Verdict's fields {field_names} once"
+        )
     lines = ["Reply with one JSON object and nothing else. Every key is required:"]
-    for field in fields(Verdict):
-        description = _FIELD_DESCRIPTIONS.get(field.name)
+    for name in template.reply_key_order:
+        description = _FIELD_DESCRIPTIONS.get(name)
         if description is None:
             raise InvalidConfigurationError(
-                f"Verdict.{field.name} has no description in the prompt template"
+                f"Verdict.{name} has no description in the prompt template"
             )
-        lines.append(f'- "{field.name}": {_json_type_of(hints[field.name])}; {description}')
+        lines.append(f'- "{name}": {_json_type_of(hints[name])}; {description}')
+    if template.key_order_instruction is not None:
+        lines.append(template.key_order_instruction)
     return "\n".join(lines)
 
 
 def build_prompt(
-    query: EvaluationQuery, evidence: Sequence[EvidenceLine], vocabulary: AnswerVocabulary
+    query: EvaluationQuery,
+    evidence: Sequence[EvidenceLine],
+    vocabulary: AnswerVocabulary,
+    template: PromptTemplate = DEFAULT_PROMPT_TEMPLATE,
 ) -> Prompt:
     """The evidence arrives in the order it is shown (`evidence.ordering`), already capped."""
-    system_text = "\n".join(
-        [
-            "You assist a SOC analyst. You are given a question about security logs and the log "
-            "events retrieved for it. Answer from these events alone.",
-            "- Cite each event your answer rests on by its id: the text inside the square "
-            "brackets at the start of its line, written without the brackets. Cite nothing you "
-            "were not shown.",
-            "- If the events do not answer the question, set has_abstained to true, leave "
-            "answer_set and cited_event_ids empty and say why in rationale.",
-            "",
-            verdict_schema_block(),
-        ]
-    )
+    rules = [
+        "You assist a SOC analyst. You are given a question about security logs and the log "
+        "events retrieved for it. Answer from these events alone.",
+        "- Cite each event your answer rests on by its id: the text inside the square "
+        "brackets at the start of its line, written without the brackets. Cite nothing you "
+        "were not shown.",
+        "- If the events do not answer the question, set has_abstained to true, leave "
+        "answer_set and cited_event_ids empty and say why in rationale.",
+    ]
+    if template.classification_rule is not None:
+        rules.append(template.classification_rule)
+    system_text = "\n".join([*rules, "", verdict_schema_block(template)])
     block = "\n".join(f"[{line.event_id}] {line.text}" for line in evidence) or "(no events)"
     user_text = "\n".join(
         [

@@ -8,10 +8,10 @@ verdicts are read against (protocol 4.1). Only an arm the protocol names as havi
 configuration its plan offers; any other arm needs its closed selection however few configurations
 it tried, or planning it with one option would be a way round selection.
 
-Every generator reads one prompt built here (`domain/prompts.py`): the evidence each arm returned
-at the class's `top_k`, each event cut to `evidence.per_event_token_cap` tokens of the generator's
-own tokeniser with a visible marker, in `evidence.ordering`. A0, A5 and A6 decide their own
-evidence and hand it over whole.
+Every generator reads one prompt built here (`domain/prompts.py`), in the run's template: the
+evidence each arm returned at the class's `top_k`, each event cut to `evidence.per_event_token_cap`
+tokens of the generator's own tokeniser with a visible marker, in `evidence.ordering`. A0, A5 and
+A6 decide their own evidence and hand it over whole.
 
 **An agent's loop is part of its case.** A5 and A6 hand back the log of the loop that chose the
 evidence: what its calls cost the served model is added to the case's tokens and GPU seconds
@@ -67,11 +67,12 @@ from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.gold import compute_gold
 from bakeoff.domain.metrics import ScoringRequest
 from bakeoff.domain.prompts import (
+    DEFAULT_PROMPT_TEMPLATE,
     EVIDENCE_BLOCK_FORMAT,
-    PROMPT_TEMPLATE_ID,
     AnswerVocabulary,
     EvidenceLine,
     Prompt,
+    PromptTemplate,
     build_prompt,
     cap_text_to_tokens,
     digest_of_prompt,
@@ -114,6 +115,8 @@ class VerdictRunDependencies:
     """A stratified subset of each cell's reporting split, or the whole split when None."""
     earlier_cases: tuple[GeneratedCase, ...] = ()
     """What an earlier run's trail holds, reused where the configuration and prompt still match."""
+    prompt_template: PromptTemplate = DEFAULT_PROMPT_TEMPLATE
+    """The wording every case is put in; its id enters each arm-cell's config hash."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,7 +195,12 @@ class VerdictRun:
                     if retrieved.agent_loop_log is not None:
                         agent_loop_logs.append(retrieved.agent_loop_log)
                     lines = self._evidence_lines(retrieved, timestamp_by_event_id)
-                    prompt = build_prompt(query, lines, self._dependencies.vocabulary)
+                    prompt = build_prompt(
+                        query,
+                        lines,
+                        self._dependencies.vocabulary,
+                        self._dependencies.prompt_template,
+                    )
                     try:
                         generated = self._answer(run_configuration, query, prompt, tally)
                     except AwaitingManualResponseError as waiting:
@@ -405,6 +413,6 @@ class VerdictRun:
             arm_id=arm_id,
             arm_options=options,
             generator_model_version=f"{generator.provider}:{generator.model_version}",
-            prompt_template_id=PROMPT_TEMPLATE_ID,
+            prompt_template_id=self._dependencies.prompt_template.template_id,
             evidence_block_format=EVIDENCE_BLOCK_FORMAT,
         )

@@ -35,7 +35,15 @@ from bakeoff.domain.errors import (
     VerdictSchemaViolationError,
 )
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
-from bakeoff.domain.prompts import PROMPT_TEMPLATE_ID, TRUNCATION_MARKER, AnswerVocabulary, Prompt
+from bakeoff.domain.prompts import (
+    DEFAULT_PROMPT_TEMPLATE,
+    PROMPT_TEMPLATE_ID,
+    RATIONALE_FIRST_PROMPT_TEMPLATE,
+    TRUNCATION_MARKER,
+    AnswerVocabulary,
+    Prompt,
+    PromptTemplate,
+)
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.query_split import QuerySplit, SplitRole
@@ -255,6 +263,7 @@ def verdict_run(
     trail: GenerationTrail | None = None,
     queries: tuple[EvaluationQuery, ...] = QUERIES,
     earlier_cases: tuple[GeneratedCase, ...] = (),
+    prompt_template: PromptTemplate = DEFAULT_PROMPT_TEMPLATE,
 ) -> VerdictRun:
     store = InMemoryEventStore()
     store.write(SLICE, EVENTS)
@@ -285,6 +294,7 @@ def verdict_run(
             prices=TokenPrices.free(),
             cases_per_cell=None,
             earlier_cases=earlier_cases,
+            prompt_template=prompt_template,
         )
     )
 
@@ -352,6 +362,61 @@ def test_evidence_is_cut_at_the_class_top_k_and_shown_in_time_order(
     assert shown == ["e1", "e2", "e3", "e4"]
     assert TRUNCATION_MARKER in first
     assert "word699" not in first
+
+
+@pytest.mark.usefixtures("arms")
+def test_a_run_in_another_template_names_it_in_every_row_and_hashes_apart(
+    composition: Composition,
+) -> None:
+    """v3 is its own configuration: a table that pooled it with v2 would measure two prompts."""
+    default_sink, rationale_first_sink = InMemoryResultSink(), InMemoryResultSink()
+    generator = FakeGenerator()
+
+    verdict_run(composition, FakeGenerator(), default_sink).run(PLAN, selection_of())
+    verdict_run(
+        composition,
+        generator,
+        rationale_first_sink,
+        prompt_template=RATIONALE_FIRST_PROMPT_TEMPLATE,
+    ).run(PLAN, selection_of())
+
+    rows = rationale_first_sink.verdict_rows_of(TABLE)
+    case_rows = rationale_first_sink.case_outcome_rows_of(TABLE)
+    assert {row["prompt_template_id"] for row in [*rows, *case_rows]} == {"verdict-prompt-v3"}
+    default_hashes = {row["config_hash"] for row in default_sink.verdict_rows_of(TABLE)}
+    assert default_hashes.isdisjoint(row["config_hash"] for row in rows)
+    assert all(
+        prompt.system_text.endswith("rationale first and classification last.")
+        for prompt in generator.prompts
+    )
+
+
+@pytest.mark.usefixtures("arms")
+def test_a_trail_kept_in_one_template_is_never_reused_in_another(composition: Composition) -> None:
+    """Both halves of the reuse key move: the config hash names the template, and the prompt
+    digest reads the text the template wrote."""
+    default_trail, rationale_first_trail = InMemoryGenerationTrail(), InMemoryGenerationTrail()
+    verdict_run(composition, FakeGenerator(), InMemoryResultSink(), trail=default_trail).run(
+        PLAN, selection_of()
+    )
+    generator = ScriptedGenerator()
+
+    outcome = verdict_run(
+        composition,
+        generator,
+        InMemoryResultSink(),
+        trail=rationale_first_trail,
+        earlier_cases=tuple(default_trail.generated),
+        prompt_template=RATIONALE_FIRST_PROMPT_TEMPLATE,
+    ).run(PLAN, selection_of())
+
+    assert (generator.call_count, outcome.reused_case_count) == (6, 0)
+    for default_case, rationale_first_case in zip(
+        default_trail.generated, rationale_first_trail.generated, strict=True
+    ):
+        assert default_case.query_id == rationale_first_case.query_id
+        assert default_case.config_hash != rationale_first_case.config_hash
+        assert default_case.prompt_digest != rationale_first_case.prompt_digest
 
 
 # ---- selection: which arms may run without one ---------------------------------------------------

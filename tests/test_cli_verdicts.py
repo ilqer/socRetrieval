@@ -402,6 +402,48 @@ def test_a_served_run_writes_each_agent_loop_beside_the_verdicts_and_counts_its_
     )
 
 
+@pytest.mark.parametrize(
+    ("chosen", "template_id", "last_system_line"),
+    [
+        ((), "verdict-prompt-v2", '- "has_abstained": true or false; true when the events do not '
+         "answer the question"),
+        (("--prompt-template", "verdict-prompt-v3"), "verdict-prompt-v3",
+         "Write the keys in the order listed, rationale first and classification last."),
+        (("--prompt-template", "verdict-prompt-v4"), "verdict-prompt-v4",
+         "Write the keys in the order listed, rationale first and classification last."),
+    ],
+    ids=["default", "rationale first", "triage"],
+)  # fmt: skip
+def test_the_prompt_template_is_chosen_on_the_command_line_and_named_in_the_tables(
+    prepared: Prepared,
+    monkeypatch: pytest.MonkeyPatch,
+    chosen: tuple[str, ...],
+    template_id: str,
+    last_system_line: str,
+) -> None:
+    generator = served_by(monkeypatch, LeavingGenerator())
+
+    assert main(prepared.served("--selection", str(prepared.selection), *chosen)) == 0
+
+    (run,) = committed_runs(prepared.runs_root)
+    for directory in ("verdict", "verdict_per_case"):
+        rows = pq.read_table(run / directory / TABLE).to_pylist()
+        assert {row["prompt_template_id"] for row in rows} == {template_id}
+    assert {prompt.system_text.splitlines()[-1] for prompt in generator.prompts} == {
+        last_system_line
+    }
+
+
+def test_an_unknown_prompt_template_is_refused(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served("--prompt-template", "verdict-prompt-v9"))
+
+    assert refused.value.code == 2
+    assert "verdict-prompt-v3" in capsys.readouterr().err
+
+
 def test_an_unpinned_selection_is_read_only_when_that_is_asked_for(
     prepared: Prepared, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

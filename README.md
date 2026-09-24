@@ -118,6 +118,13 @@ share a cell and decides it among the A arms on false negatives (exact McNemar o
 Holm within the cell); runs pool only when they answered the same cases with the same generator and
 prompt.
 
+`--prompt-template` chooses the verdict prompt's wording, `verdict-prompt-v2` unless named:
+`verdict-prompt-v3` asks for the rationale, the citations and the answer before the confidence and
+the classification, and says to write them in that order; `verdict-prompt-v4` adds a triage
+definition of malicious. The id enters every row's config hash, so two wordings never pool and a
+trail kept in one is never reused in the other. A0's `prompt_overhead_tokens` (480) was measured
+at v2; v3 adds 14 Qwen3 tokens and v4 adds 94, so plan A0 with the overhead of the wording it reads.
+
 ```bash
 uv run bakeoff run controls --corpus ait_lds --data-root <dir> --queries $Q --split $S \
     --plan config/sweeps/ait_lds_controls_1k.toml --cases-per-cell 40   # C1, C2: CPU, seconds

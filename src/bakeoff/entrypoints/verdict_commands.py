@@ -12,6 +12,10 @@ and nothing is committed until every case has one.
 the resolution order of ARCHITECTURE 7): a class none of whose cells can be scored, CHAIN on
 AIT-LDS, is left out by name rather than by editing the plan the selection was pinned to.
 
+`--prompt-template` chooses the verdict prompt's wording (`domain/prompts.py`), verdict-prompt-v2
+unless it is named. Its id is recorded in every verdict row and enters each config hash, so runs
+in two wordings never pool and a trail kept in one is never reused in another.
+
 Every case answered is written to `<run_id>.progress.jsonl` beside the run and narrated on stderr
 (`generation_trail_file`). A run the server walked out on says so and names its trail;
 `--resume-from <trail>` then answers every case whose configuration and prompt are unchanged from
@@ -46,6 +50,7 @@ from bakeoff.domain.errors import (
     GeneratorUnavailableError,
     InvalidConfigurationError,
 )
+from bakeoff.domain.prompts import PROMPT_TEMPLATE_ID, PROMPT_TEMPLATES
 from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.sweep_plan import ClosedSelection, SweepPlan
@@ -118,6 +123,14 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
         default=None,
         help="sent to the served model (none turns Qwen3's thinking off) and recorded in its "
         "identity; default: the server's own",
+    )
+    verdicts.add_argument(
+        "--prompt-template",
+        choices=tuple(PROMPT_TEMPLATES),
+        default=PROMPT_TEMPLATE_ID,
+        help="the verdict prompt's wording, recorded and hashed with the run: v3 asks for the "
+        "rationale first and the classification last, v4 adds a triage definition of malicious; "
+        f"default: {PROMPT_TEMPLATE_ID}",
     )
     verdicts.add_argument("--transcript-directory", type=Path, default=None)
     verdicts.add_argument("--cases-per-batch", type=int, default=DEFAULT_CASES_PER_BATCH)
@@ -233,6 +246,7 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             prices=TokenPrices.free(),
             cases_per_cell=arguments.cases_per_cell,
             earlier_cases=earlier_cases,
+            prompt_template=PROMPT_TEMPLATES[arguments.prompt_template],
         )
     )
     try:
