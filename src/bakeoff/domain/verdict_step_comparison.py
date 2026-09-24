@@ -102,10 +102,12 @@ def compare_verdict_steps(
 ) -> tuple[VerdictStepCell, ...]:
     """Every cell the arms measured, in the order first seen; within a cell, the arms in the order
     given. The baseline is the arm named `run_id:arm_id`, or else the cell's first arm."""
-    keys = [arm.key for arm in arms]
+    # A run measures several cells with one arm, so a variant is one run's arm in one cell.
+    keys = [(arm.key, arm.cell_id) for arm in arms]
     if len(set(keys)) != len(keys):
         raise InvalidConfigurationError(
-            "the same run and arm is given twice; each variant must be one run's arm, once"
+            "the same run and arm is given twice for one cell; each variant must be one run's "
+            "arm, once"
         )
     arms_by_cell: dict[tuple[str, QueryClass, int], list[VerdictStepArm]] = {}
     for arm in arms:

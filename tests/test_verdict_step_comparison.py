@@ -146,3 +146,16 @@ def test_each_cell_gets_its_own_baseline_the_first_arm_unless_one_is_named() -> 
 def test_the_same_run_and_arm_twice_is_refused() -> None:
     with pytest.raises(InvalidConfigurationError, match="twice"):
         compare_verdict_steps([arm("run-24"), arm("run-24")], {})
+
+
+def test_one_run_measuring_two_cells_is_one_variant_in_each() -> None:
+    cells = compare_verdict_steps(
+        [
+            arm("run-24", rung_size=10000),
+            replace(arm("run-24", rung_size=10000), query_class=QueryClass.PRECEDENT),
+        ],
+        {},
+    )
+
+    assert [cell.query_class for cell in cells] == [QueryClass.POINT_LOOKUP, QueryClass.PRECEDENT]
+    assert [cell.baseline_key for cell in cells] == ["run-24:c0_oracle", "run-24:c0_oracle"]
