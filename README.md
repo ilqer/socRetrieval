@@ -129,6 +129,11 @@ event it would cite shows, then for the verdict, with those notes after the even
 recorded as `... verdict_stages=2 notes=event-notes-v1`, so it never pools with one-call runs, and
 a case's tokens and GPU seconds count both calls. The notes lengthen the verdict prompt, which
 A0's window does not budget for; the manual transcript path takes one stage only.
+`--malicious-probability` asks the served model for its token log probabilities (`logprobs`,
+`top_logprobs` 5; Ollama returns them on `/v1/chat/completions` since 0.12.11) and records in
+`verdict_per_case/malicious_probability` how likely it held `malicious` against `benign` at the
+first token of its label. The column is null wherever the server gave none, and no verdict, rate or
+other column reads it.
 
 ```bash
 uv run bakeoff run controls --corpus ait_lds --data-root <dir> --queries $Q --split $S \

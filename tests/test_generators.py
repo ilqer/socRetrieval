@@ -9,7 +9,9 @@ manual path is driven through a whole round: prompts written, replies pasted, re
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+import math
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -354,3 +356,123 @@ def test_notes_reach_the_verdict_call_without_their_reasoning_block(
         {"role": "system", "content": PROMPT.system_text},
         {"role": "user", "content": prompt_with_event_notes(PROMPT, NOTES).user_text},
     ]
+
+
+# ---- P(malicious) from the server's token log probabilities -----------------------------------
+
+
+VALUE_START = REPLY.index('"benign"') + 1
+REPLY_TOKENS = (REPLY[:VALUE_START], "ben", "ign", REPLY[VALUE_START + len("benign") :])
+"""`REPLY` as a server's tokens, the label's first token on its own."""
+CHANCES_AT_THE_LABEL = {"ben": 0.7, "mal": 0.25, "un": 0.05}
+
+
+def with_logprobs(
+    completion: Mapping[str, object], pieces: Sequence[str], listed_at: int
+) -> dict[str, object]:
+    """`completion` with `choices[0].logprobs` as the OpenAI API shapes it: each piece written
+    for sure, except at `listed_at`, where `CHANCES_AT_THE_LABEL` are listed."""
+    content = []
+    for index, piece in enumerate(pieces):
+        listed = CHANCES_AT_THE_LABEL if index == listed_at else {piece: 1.0}
+        content.append(
+            {
+                "token": piece,
+                "logprob": math.log(listed[piece]),
+                "bytes": list(piece.encode("utf-8")),
+                "top_logprobs": [
+                    {"token": token, "logprob": math.log(chance), "bytes": []}
+                    for token, chance in listed.items()
+                ],
+            }
+        )
+    choices = completion["choices"]
+    assert isinstance(choices, list)
+    return {**completion, "choices": [{**choices[0], "logprobs": {"content": content}}]}
+
+
+def asking_generator(url: str) -> LocalServerGenerator:
+    return LocalServerGenerator(replace(served_options(url), top_logprobs=5), SteppingClock())
+
+
+def test_log_probabilities_are_asked_for_only_when_the_run_asks(
+    completion_server: CompletionServer,
+) -> None:
+    """A run that does not ask sends what every run sent before."""
+    local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+    asking_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    plain_call, asking_call = completion_server.request_bodies()
+    assert not {"logprobs", "top_logprobs"} & set(plain_call)
+    assert (asking_call["logprobs"], asking_call["top_logprobs"]) == (True, 5)
+    assert {key: value for key, value in asking_call.items() if "logprobs" not in key} == plain_call
+
+
+def test_the_malicious_probability_is_read_at_the_label_and_changes_nothing_else(
+    completion_server: CompletionServer,
+) -> None:
+    assert "".join(REPLY_TOKENS) == REPLY
+    completion_server.replies_in_turn = [
+        with_logprobs(completion_server.completion, REPLY_TOKENS, 1)
+    ]
+
+    asked = asking_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+    plain = local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert asked.malicious_probability == pytest.approx(0.25 / (0.25 + 0.7))
+    assert replace(asked, malicious_probability=None) == plain
+    assert asked.verdict.classification is VerdictClassification.BENIGN
+
+
+def test_a_server_that_sends_no_log_probabilities_leaves_the_probability_out(
+    completion_server: CompletionServer,
+) -> None:
+    result = asking_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert result.malicious_probability is None
+    assert result.verdict.has_abstained is True
+
+
+@pytest.mark.parametrize(
+    "logprobs",
+    [
+        {"content": [{"token": "ben"}]},
+        {"content": [{"token": "ben", "logprob": -0.1, "top_logprobs": [{"logprob": -0.1}]}]},
+        {"content": "ben"},
+        [],
+    ],
+    ids=["no logprob", "an alternative with no token", "content not a list", "not an object"],
+)
+def test_log_probabilities_in_a_shape_not_known_are_left_out_and_the_reply_still_read(
+    completion_server: CompletionServer, logprobs: object
+) -> None:
+    """They are an extra the verdict never rests on, so they never fail a reply."""
+    choices = completion_server.completion["choices"]
+    assert isinstance(choices, list)
+    completion_server.completion = {
+        **completion_server.completion,
+        "choices": [{**choices[0], "logprobs": logprobs}],
+    }
+
+    result = asking_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert result.malicious_probability is None
+    assert result.verdict.has_abstained is True
+
+
+def test_two_stages_ask_for_log_probabilities_at_the_verdict_call_alone(
+    completion_server: CompletionServer,
+) -> None:
+    """The label is written in the verdict call, so only that call is asked."""
+    completion_server.replies_in_turn = [NOTES_TAKEN]
+    completion_server.completion = with_logprobs(completion_server.completion, REPLY_TOKENS, 1)
+    generator = NotesThenVerdictGenerator(
+        replace(served_options(completion_server.url), top_logprobs=5), SteppingClock()
+    )
+
+    result = generator.generate(make_query("PL-1"), PROMPT)
+
+    notes_call, verdict_call = completion_server.request_bodies()
+    assert "logprobs" not in notes_call
+    assert verdict_call["logprobs"] is True
+    assert result.malicious_probability == pytest.approx(0.25 / 0.95)

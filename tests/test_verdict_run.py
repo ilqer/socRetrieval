@@ -687,6 +687,36 @@ def test_a_case_generated_under_another_configuration_is_generated_again(
     assert generator.call_count == 6
 
 
+# ---- P(malicious), where the server gave it ----------------------------------------------------
+
+
+class ProbabilityReportingGenerator(FakeGenerator):
+    """`FakeGenerator`'s replies, each with the probability a server's log probabilities gave."""
+
+    def generate(self, query: EvaluationQuery, prompt: Prompt) -> GenerationResult:
+        return replace(super().generate(query, prompt), malicious_probability=0.25)
+
+
+@pytest.mark.usefixtures("arms")
+def test_a_malicious_probability_is_one_more_per_case_column_and_changes_nothing_else(
+    composition: Composition,
+) -> None:
+    """The verdict, its rates and every other per-case value are what they are without it."""
+    plain_sink, reporting_sink = InMemoryResultSink(), InMemoryResultSink()
+
+    verdict_run(composition, FakeGenerator(), plain_sink).run(PLAN, selection_of())
+    verdict_run(composition, ProbabilityReportingGenerator(), reporting_sink).run(
+        PLAN, selection_of()
+    )
+
+    assert reporting_sink.verdict_rows_of(TABLE) == plain_sink.verdict_rows_of(TABLE)
+    reported = reporting_sink.case_outcome_rows_of(TABLE)
+    plain = plain_sink.case_outcome_rows_of(TABLE)
+    assert {row["malicious_probability"] for row in reported} == {0.25}
+    assert {row["malicious_probability"] for row in plain} == {None}
+    assert [{**row, "malicious_probability": None} for row in reported] == list(plain)
+
+
 # ---- two calls a case, notes first -----------------------------------------------------------
 
 

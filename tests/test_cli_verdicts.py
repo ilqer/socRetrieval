@@ -39,9 +39,11 @@ from bakeoff.entrypoints.compose import (
     arm_dependencies,
     new_generator,
 )
+from completion_server import CompletionServer
 from fake_agent_model import COST_PER_CALL, FakeAgentModel
 from fake_generator import FakeGenerator
 from fake_token_counter import FakeTokenCounter
+from query_builders import make_query
 
 ARM_ID = "a1_everything"
 WITHOUT_RANKED_LIST = "a0_long_context"
@@ -488,6 +490,57 @@ def test_two_verdict_stages_are_refused_on_the_manual_transcript_path(
 ) -> None:
     with pytest.raises(InvalidConfigurationError, match="one stage"):
         new_generator(composition, choice_of(MANUAL_TRANSCRIPT, 2, tmp_path), FakeTokenCounter())
+
+
+@pytest.mark.parametrize(("chosen", "asks"), [((), False), (("--malicious-probability",), True)])
+def test_the_malicious_probability_is_asked_for_on_the_command_line_and_kept_per_case(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, chosen: tuple[str, ...], asks: bool
+) -> None:
+    """The column is there either way, null where nothing gave it, so every table has one shape."""
+    choices: list[GeneratorChoice] = []
+
+    def generator_for(
+        _composition: Composition, choice: GeneratorChoice, _counter: FakeTokenCounter
+    ) -> FakeGenerator:
+        choices.append(choice)
+        return FakeGenerator()
+
+    monkeypatch.setattr(verdict_commands, "new_generator", generator_for)
+
+    assert main(prepared.served("--selection", str(prepared.selection), *chosen)) == 0
+
+    assert [choice.asks_for_malicious_probability for choice in choices] == [asks]
+    (run,) = committed_runs(prepared.runs_root)
+    per_case = pq.read_table(run / "verdict_per_case" / TABLE).to_pylist()
+    assert {row["malicious_probability"] for row in per_case} == {None}
+
+
+def test_asking_for_the_malicious_probability_asks_the_server_for_log_probabilities(
+    composition: Composition, tmp_path: Path
+) -> None:
+    server = CompletionServer()
+    try:
+        choice = replace(
+            choice_of(LOCAL_SERVER, 1, tmp_path),
+            server_url=server.url,
+            asks_for_malicious_probability=True,
+        )
+        generator = new_generator(composition, choice, FakeTokenCounter())
+        generator.generate(make_query("PL-1"), Prompt(system_text="rules", user_text="Question"))
+    finally:
+        server.close()
+
+    (body,) = server.request_bodies()
+    assert (body["logprobs"], body["top_logprobs"]) == (True, 5)
+
+
+def test_a_malicious_probability_is_refused_on_the_manual_transcript_path(
+    composition: Composition, tmp_path: Path
+) -> None:
+    choice = replace(choice_of(MANUAL_TRANSCRIPT, 1, tmp_path), asks_for_malicious_probability=True)
+
+    with pytest.raises(InvalidConfigurationError, match="no token log probabilities"):
+        new_generator(composition, choice, FakeTokenCounter())
 
 
 def test_an_unknown_prompt_template_is_refused(

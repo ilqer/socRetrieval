@@ -30,6 +30,7 @@ from bakeoff.adapters.fixture_corpus_loader import FixtureCorpusLoader
 from bakeoff.adapters.huggingface_tokeniser import HuggingFaceTokenCounter
 from bakeoff.adapters.local_server_agent_model import LocalServerAgentModel
 from bakeoff.adapters.local_server_generator import LocalServerGenerator
+from bakeoff.adapters.malicious_probability import TOP_LOGPROBS_ASKED_FOR
 from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator
 from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
 from bakeoff.adapters.notes_then_verdict_generator import (
@@ -391,6 +392,10 @@ class GeneratorChoice:
     verdict_stages: int = ONE_VERDICT_STAGE
     """One call a case, or notes on the events first and the verdict second
     (`NotesThenVerdictGenerator`)."""
+    asks_for_malicious_probability: bool = False
+    """Whether a served model is asked for its token log probabilities, from which each case's
+    `malicious_probability` is read. Off unless asked for, so a run that does not ask sends what
+    every run sent before."""
 
 
 def new_token_counter(model_id: str) -> TokenCounter:
@@ -415,11 +420,17 @@ def new_generator(
             max_output_tokens=protocol.require_integer("generator.max_output_tokens"),
             timeout_seconds=choice.request_timeout_seconds,
             reasoning_effort=choice.reasoning_effort,
+            top_logprobs=TOP_LOGPROBS_ASKED_FOR if choice.asks_for_malicious_probability else None,
         )
         if choice.verdict_stages == NOTES_THEN_VERDICT_STAGES:
             return NotesThenVerdictGenerator(options, composition.clock)
         return LocalServerGenerator(options, composition.clock)
     if choice.kind == MANUAL_TRANSCRIPT:
+        if choice.asks_for_malicious_probability:
+            raise InvalidConfigurationError(
+                "a pasted reply carries no token log probabilities, so a manual transcript has no "
+                "malicious_probability to record"
+            )
         if choice.verdict_stages != ONE_VERDICT_STAGE:
             raise InvalidConfigurationError(
                 "a manual transcript pastes one reply a case, so its verdicts take one stage: "

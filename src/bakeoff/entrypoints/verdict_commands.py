@@ -17,6 +17,9 @@ unless it is named. Its id is recorded in every verdict row and enters each conf
 in two wordings never pool and a trail kept in one is never reused in another.
 `--verdict-stages 2` puts each case to the served model twice, notes on the events first and the
 verdict second (`notes_then_verdict_generator`); the served model's recorded identity says so.
+`--malicious-probability` asks the served model for its token log probabilities and records how
+likely it held `malicious` where it wrote its label, per case in `verdict_per_case/`; the verdicts
+and every other column are read as before.
 
 Every case answered is written to `<run_id>.progress.jsonl` beside the run and narrated on stderr
 (`generation_trail_file`). A run the server walked out on says so and names its trail;
@@ -39,6 +42,7 @@ from bakeoff.adapters.closed_selection_file import (
     require_selection_closed_on,
 )
 from bakeoff.adapters.generation_trail_file import GenerationTrailFile, read_generation_trail
+from bakeoff.adapters.malicious_probability import TOP_LOGPROBS_ASKED_FOR
 from bakeoff.adapters.parquet_result_sink import ParquetResultSink
 from bakeoff.adapters.query_split_file import read_query_split
 from bakeoff.adapters.sweep_plan_file import read_sweep_plan
@@ -145,6 +149,13 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
         "with those notes; recorded in the model's identity, and both calls are counted in the "
         f"case's cost; default: {ONE_VERDICT_STAGE}",
     )
+    verdicts.add_argument(
+        "--malicious-probability",
+        action="store_true",
+        help="ask the served model for token log probabilities (logprobs, top_logprobs "
+        f"{TOP_LOGPROBS_ASKED_FOR}) and record P(malicious) at its label in verdict_per_case; "
+        "the verdicts are read as before",
+    )
     verdicts.add_argument("--transcript-directory", type=Path, default=None)
     verdicts.add_argument("--cases-per-batch", type=int, default=DEFAULT_CASES_PER_BATCH)
     verdicts.add_argument(
@@ -229,6 +240,7 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             cases_per_batch=arguments.cases_per_batch,
             reasoning_effort=arguments.reasoning_effort,
             verdict_stages=arguments.verdict_stages,
+            asks_for_malicious_probability=arguments.malicious_probability,
         ),
         token_counter,
     )

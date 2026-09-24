@@ -124,6 +124,10 @@ class CaseOutcome:
     """CHAIN's answerable cases only."""
     order_agreement_tau: float | None
     """CHAIN's answerable cases citing at least two steps only."""
+    malicious_probability: float | None = None
+    """How likely the model held `malicious` where it wrote its label, where the server said
+    (`GenerationResult.malicious_probability`). The mean of no verdict column: it reads how close
+    a label came to the other one, and changes no outcome."""
 
 
 @dataclass(frozen=True, slots=True)

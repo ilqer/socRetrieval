@@ -14,6 +14,7 @@ is the case's unreadable reply and says what the first call cost, which the run 
 
 Notes the server cut off (`finish_reason` other than `stop`) are refused as the case's reply, for
 `LocalServerGenerator`'s reason: a reply the model did not finish is not what it would have said.
+Log probabilities, when asked for, are asked of the verdict call alone, where the label is written.
 
 The model's recorded identity names both calls and the notes' wording (`EVENT_NOTES_PROMPT_ID`), so
 a two-call run never shares a config hash with a one-call run and never pools with one.
@@ -70,7 +71,7 @@ class NotesThenVerdictGenerator:
         notes_prompt = event_notes_prompt(prompt)
         started_seconds = self._clock.monotonic_seconds()
         notes = complete_chat(
-            self._options,
+            replace(self._options, top_logprobs=None),
             (
                 ChatMessage(role="system", content=notes_prompt.system_text),
                 ChatMessage(role="user", content=notes_prompt.user_text),

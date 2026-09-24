@@ -9,12 +9,17 @@ typically `length` at the output cap) is refused, never read: a reasoning model 
 can hold a complete draft verdict inside its reasoning, which would be scored as its answer. A
 server that sends no `finish_reason` is still read, because some OpenAI-compatible servers leave
 it out; for those, `read_verdict`'s refusal of an unclosed reasoning block is the remaining guard.
+
+Asked for them (`LocalServerOptions.top_logprobs`), the server's token log probabilities give how
+likely the model held `malicious` where it wrote its label (`malicious_probability`), which the
+generation carries beside the verdict it was read as.
 """
 
 from __future__ import annotations
 
 from typing import Final
 
+from bakeoff.adapters.malicious_probability import malicious_probability_of
 from bakeoff.adapters.openai_compatible_chat import (
     ChatMessage,
     LocalServerOptions,
@@ -64,14 +69,18 @@ class LocalServerGenerator:
                 f"not at its own end (output cap {self._options.max_output_tokens} tokens); a "
                 "cut-off reply is not read as a verdict"
             )
+        verdict = read_verdict(
+            VerdictResponse(query_id=query.query_id, raw_text=completion.content)
+        )
         return GenerationResult(
             query_id=query.query_id,
-            verdict=read_verdict(
-                VerdictResponse(query_id=query.query_id, raw_text=completion.content)
-            ),
+            verdict=verdict,
             input_token_count=completion.input_token_count,
             output_token_count=completion.output_token_count,
             generation_latency_ms=elapsed_ms,
             provider=PROVIDER,
             model_version=served_model_identity(self._options),
+            malicious_probability=malicious_probability_of(
+                completion.written_tokens, verdict.classification
+            ),
         )

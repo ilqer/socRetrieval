@@ -36,6 +36,10 @@ class GenerationResult:
     generation_latency_ms: float
     provider: str
     model_version: str
+    malicious_probability: float | None = None
+    """How likely the model held `malicious` against `benign` where it wrote the classification,
+    from the server's token log probabilities; None where none were asked for or sent. Kept beside
+    the verdict and never read into it: the verdict is what the model wrote."""
 
 
 @dataclass(frozen=True, slots=True)

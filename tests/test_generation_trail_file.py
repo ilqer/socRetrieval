@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -92,6 +93,29 @@ def test_a_case_reads_back_as_exactly_the_case_that_was_written(tmp_path: Path) 
         trail.record_generated(case)
 
     assert read_generation_trail(trail.path) == written
+
+
+def test_a_malicious_probability_reads_back_as_written(tmp_path: Path) -> None:
+    trail = GenerationTrailFile(tmp_path, RUN_ID, SystemClock(), io.StringIO())
+    case = case_of("PL-0001", 1)
+    written = replace(case, generation=replace(case.generation, malicious_probability=0.27))
+
+    trail.record_generated(written)
+
+    assert read_generation_trail(trail.path) == (written,)
+
+
+def test_a_trail_written_before_the_malicious_probability_reads_as_having_none(
+    tmp_path: Path,
+) -> None:
+    """A run resumed from a trail kept before the column existed still reuses every case."""
+    trail = GenerationTrailFile(tmp_path, RUN_ID, SystemClock(), io.StringIO())
+    trail.record_generated(case_of("PL-0001", 1))
+    record = json.loads(trail.path.read_text(encoding="utf-8"))
+    del record["malicious_probability"]
+    trail.path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    assert read_generation_trail(trail.path) == (case_of("PL-0001", 1),)
 
 
 def test_each_case_is_narrated_as_one_line(tmp_path: Path) -> None:
