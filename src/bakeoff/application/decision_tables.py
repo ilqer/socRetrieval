@@ -7,6 +7,11 @@ multiplicity correction an arm compared against itself, and nothing here picks b
 Runs meet in one cell only if they held the same settings constant (`require_poolable_runs`):
 arms measured on another box, lockfile or protocol would be paired as if they were not. Runs that
 cover disjoint cells may differ, since no cell compares an arm of one with an arm of the other.
+
+Every cell also carries S3 and S4 of the shortcut check, taken on the ground truth by `gold
+shortcuts` rather than by any run, and refused if it was taken under another protocol or for
+another corpus: the tables report every cell with and without S4's flagged cases, and a check that
+does not describe these runs would set aside the wrong ones.
 """
 
 from __future__ import annotations
@@ -26,10 +31,11 @@ from bakeoff.domain.decision_tables import (
     report_cell,
     require_poolable_runs,
 )
-from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.errors import ConfigHashMismatchError, InvalidConfigurationError
 from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.run_manifest import RunManifest
+from bakeoff.domain.shortcut_check import GroundTruthShortcutCheck
 from bakeoff.domain.significance import SignificanceSettings
 
 type _CellKey = tuple[str, QueryClass, int]
@@ -39,8 +45,10 @@ def build_cell_reports(
     recorded_cells: Sequence[RecordedCell],
     queries: Sequence[EvaluationQuery],
     protocol: ProtocolConstants,
+    shortcut_check: GroundTruthShortcutCheck,
 ) -> tuple[CellReport, ...]:
     """One report per corpus x class x rung, in class order and then rung order."""
+    _require_check_of_these_runs(recorded_cells, shortcut_check)
     settings = SignificanceSettings.from_protocol(protocol)
     shortcut_check_settings = ShortcutCheckSettings.from_protocol(protocol)
     targets = GroundTruthTargets.from_protocol(protocol)
@@ -74,9 +82,27 @@ def build_cell_reports(
                 }
             ),
             minimum_seed_count=targets.minimum_cases_per_class,
+            rung_shortcut_check=shortcut_check.at_rung(rung_size),
         )
         reports.append(report_cell(evidence, settings, shortcut_check_settings))
     return tuple(reports)
+
+
+def _require_check_of_these_runs(
+    recorded_cells: Sequence[RecordedCell], shortcut_check: GroundTruthShortcutCheck
+) -> None:
+    for cell in recorded_cells:
+        if cell.corpus_id != shortcut_check.corpus_id:
+            raise InvalidConfigurationError(
+                f"{cell.cell_id} is a cell of {cell.corpus_id}, and the shortcut check was taken "
+                f"on {shortcut_check.corpus_id}"
+            )
+        if cell.manifest.protocol_version != shortcut_check.protocol_version:
+            raise ConfigHashMismatchError(
+                f"{cell.cell_id} was measured under protocol {cell.manifest.protocol_version}, "
+                f"and the shortcut check was taken under {shortcut_check.protocol_version}; take "
+                "it again with `gold shortcuts` under the runs' protocol"
+            )
 
 
 def _arms_by_cell(recorded_cells: Sequence[RecordedCell]) -> dict[_CellKey, list[RecordedArm]]:

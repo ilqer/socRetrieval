@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from bakeoff.domain.errors import InvalidConfigurationError
-from bakeoff.domain.session_features import WindowedRung, message_type_of
+from bakeoff.domain.protocol import ProtocolConstants
+from bakeoff.domain.session_features import (
+    C1_SETTINGS_PATH,
+    WindowedRung,
+    chronological_train_share,
+    message_type_of,
+)
 from event_builders import make_event
 
 KEY = ("host", "user")
@@ -103,3 +111,69 @@ def test_a_split_that_leaves_nothing_to_fit_on_is_refused() -> None:
 
     with pytest.raises(InvalidConfigurationError, match="1 window"):
         rung.chronological_split(0.8)
+
+
+def five_sessions() -> WindowedRung:
+    """One window per user, an hour apart: e1 to e4 on the earlier side at 80/20, e5 later."""
+    return rung_of(
+        *[
+            make_event(f"e{n}", f"{8 + n:02d}:00:00", host="h", user=f"u{n}", message="m")
+            for n in range(1, 6)
+        ]
+    )
+
+
+def window_ids_to_fit_for(
+    rung: WindowedRung, judged_id: str, held_out: frozenset[str] = frozenset()
+) -> list[str]:
+    judged = rung.window_holding(judged_id)
+    assert judged is not None
+    return [window.window_id for window in rung.windows_to_fit_for(judged, 0.8, held_out)]
+
+
+def test_a_window_is_never_fitted_on_to_judge_itself_or_what_opened_after_it() -> None:
+    """A case anchored on the earlier side is judged by what came before it, never by the
+    neighbours after it that the chronological split exists to keep apart."""
+    assert window_ids_to_fit_for(five_sessions(), "e3") == ["e1", "e2"]
+
+
+def test_a_window_on_the_later_side_is_judged_by_the_whole_earlier_side() -> None:
+    assert window_ids_to_fit_for(five_sessions(), "e5") == ["e1", "e2", "e3", "e4"]
+
+
+def test_nothing_on_the_later_side_is_fitted_on_however_late_the_judged_window() -> None:
+    rung = rung_of(
+        *[
+            make_event(f"e{n}", f"{8 + n:02d}:00:00", host="h", user=f"u{n}", message="m")
+            for n in range(1, 11)
+        ]
+    )
+
+    assert window_ids_to_fit_for(rung, "e10") == [f"e{n}" for n in range(1, 9)]
+
+
+def test_a_held_out_window_is_never_fitted_on() -> None:
+    assert window_ids_to_fit_for(five_sessions(), "e5", frozenset({"e2", "e4"})) == ["e1", "e3"]
+
+
+def test_the_first_window_has_nothing_to_be_fitted_on() -> None:
+    assert window_ids_to_fit_for(five_sessions(), "e1") == []
+
+
+def test_the_training_share_is_read_off_the_protocols_spelling_of_the_split(
+    protocol: ProtocolConstants,
+) -> None:
+    """C1 fits on it and S3 judges fields on it, so it is written once, in the protocol."""
+    assert chronological_train_share(protocol) == 0.8
+
+
+def test_a_split_that_is_not_chronological_is_refused(protocol: ProtocolConstants) -> None:
+    entry = protocol.require_entry(C1_SETTINGS_PATH)
+    settings = dict(protocol.require_mapping(C1_SETTINGS_PATH)) | {"split": "random_80_20"}
+    shuffled = replace(
+        protocol,
+        entries=dict(protocol.entries) | {C1_SETTINGS_PATH: replace(entry, value=settings)},
+    )
+
+    with pytest.raises(InvalidConfigurationError, match="chronological_<train>_<test>"):
+        chronological_train_share(shuffled)

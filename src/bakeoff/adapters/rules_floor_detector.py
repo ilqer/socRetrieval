@@ -15,7 +15,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from bakeoff.application.control_registry import ControlDependencies
+from bakeoff.application.control_registry import ControlDependencies, register_control
+from bakeoff.application.ports import Detector
 from bakeoff.domain.errors import IndexBuildError, InvalidConfigurationError
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.protocol import ProtocolValue
@@ -49,11 +50,26 @@ class RulesFloorDetector:
         return CONTROL_ID
 
     @property
+    def model_version(self) -> str:
+        return ",".join(sorted(self._alert_sources))
+
+    @property
     def alerted_event_ids(self) -> frozenset[str]:
         """What the rules actually fired on, so a floor of zero can be told from a floor of none."""
         return self._alerted_event_ids
 
-    def prepare(self, corpus_slice: CorpusSlice) -> None:
+    @property
+    def preparation_finding(self) -> str:
+        self._prepared()
+        count = len(self._alerted_event_ids)
+        found = f"the rung holds {count} alert(s) from {self.model_version}"
+        return f"{found}, so no rule fires on any case here" if count == 0 else found
+
+    def prepare(
+        self,
+        corpus_slice: CorpusSlice,
+        reporting_queries: Sequence[EvaluationQuery],  # noqa: ARG002 - nothing here is learned
+    ) -> None:
         events = tuple(self._event_store.read(corpus_slice))
         self._alerted_event_ids = frozenset(
             event.event_id for event in events if self._is_alert(event)
@@ -86,13 +102,20 @@ class RulesFloorDetector:
             output_token_count=0,
             generation_latency_ms=(self._clock.monotonic_seconds() - started_at) * 1000.0,
             provider=CONTROL_ID,
-            model_version=",".join(sorted(self._alert_sources)),
+            model_version=self.model_version,
         )
 
     def _prepared(self) -> WindowedRung:
         if self._rung is None:
             raise IndexBuildError(f"{CONTROL_ID}: decide before prepare; no alerts have been read")
         return self._rung
+
+
+@register_control(CONTROL_ID)
+def build_rules_floor_detector(
+    dependencies: ControlDependencies, options: Mapping[str, ProtocolValue]
+) -> Detector:
+    return RulesFloorDetector(dependencies, options)
 
 
 def _called(fired_on: Sequence[str]) -> Verdict:

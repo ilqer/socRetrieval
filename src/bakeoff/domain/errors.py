@@ -95,6 +95,10 @@ class MalformedSweepPlanError(BakeoffError):
     """A sweep plan file does not match the plan schema; it is refused, not partly run."""
 
 
+class MalformedShortcutCheckFileError(BakeoffError):
+    """A shortcut check file does not match the versioned schema; it is refused, not partly read."""
+
+
 class AwaitingManualResponseError(BakeoffError):
     """The manual transcript path wrote prompts and has no replies to them yet. Not a failure of
     the run: paste the replies where the message says and run it again."""

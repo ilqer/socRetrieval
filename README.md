@@ -71,16 +71,28 @@ S=ground_truth/ait_lds_split.json; Q=ground_truth/ait_lds_queries.jsonl
 uv run bakeoff run sweep --corpus ait_lds --data-root <dir> --queries $Q --split $S \
     --plan config/sweeps/ait_lds_mode_r.toml --report --json > selection.json
 uv run bakeoff run sweep ... --report --selection selection.json   # report again, no reselection
-uv run bakeoff report tables --run-directory <runs>/<run id> --queries $Q --output tables.md
+uv run bakeoff run sweep ... --report --json --resume-from <runs>/<run id>.progress.jsonl
+uv run bakeoff gold shortcuts --corpus ait_lds --data-root <dir> --queries $Q --output shortcuts.json
+uv run bakeoff report tables --run-directory <runs>/<run id> --queries $Q \
+    --shortcut-check shortcuts.json --output tables.md
 ```
 
 Selection reads the tuning split and reporting reads the other, once, for the configurations
 selection closed on. Every configuration measured is appended to `<run id>.progress.jsonl` beside
-the run. A reported run holds `retrieval/` (the means) and `per_query/` (each query's value, which
-the paired tests read). `report tables` decides each cell among the retrieval arms (paired
-bootstrap or exact McNemar, Holm within the cell), lists the controls beside them, and marks a
-cell underpowered, with its minimum detectable difference, when the class has fewer seeds than
-the protocol's floor.
+the run. After a crash or a hang, `--resume-from` reuses each tuning measurement on that trail
+whose configuration, cell, split side and queries are unchanged, so selection closes on the same
+winners without measuring them again; reporting is measured again, since the trail keeps no
+per-query values. A reported run holds `retrieval/` (the means) and `per_query/` (each query's
+value, which the paired tests read). `report tables` decides each cell among the retrieval arms
+(paired bootstrap or exact McNemar, Holm within the cell), lists the controls beside them, and
+marks a cell underpowered, with its minimum detectable difference, when the class has fewer seeds
+than the protocol's floor.
+
+`gold shortcuts` takes the two shortcut checks that rank nothing (protocol 4.3) on the stored
+rungs, in seconds and on the CPU: S3, how well each normalised field alone predicts the attack
+label on the latest 20% of a rung, and S4, which queries' text holds a term that only
+attack-labelled events of the rung hold. `report tables` requires its file: it lists the
+contaminated fields per rung and reports every cell with and without the cases that leak.
 
 ## Mode E: verdicts
 
@@ -90,14 +102,31 @@ uv run bakeoff run verdicts --corpus ait_lds --data-root <dir> --queries $Q --sp
     --generator local-server --generator-model qwen3-8b --tokenizer-model Qwen/Qwen3-8B \
     --cases-per-cell 40
 uv run bakeoff run verdicts ... --plan config/sweeps/ait_lds_mode_e.toml   # A5, A6: no selection
+uv run bakeoff report verdicts --run-directory <mode-R arms run> --run-directory <A0/A5/A6 run>     --queries $Q --output verdicts.md
 ```
 
 `local-server` speaks the OpenAI-compatible chat endpoint (llama.cpp, Ollama, LM Studio, vLLM) at
-`--server-url` or `BAKEOFF_LOCAL_SERVER_URL` (default `http://127.0.0.1:8080`); A5 and A6 run their
-agent loop on the same server. `manual-transcript --transcript-directory <dir>` writes each case's
+`--server-url` or `BAKEOFF_LOCAL_SERVER_URL` (default `http://127.0.0.1:8080`). A5 and A6 run their
+agent loop on the server `BAKEOFF_LOCAL_SERVER_URL` names, never `--server-url`, so set the variable
+whenever the server is not on the default port. Ollama serves a 4,096-token context unless told
+otherwise and cuts longer prompts silently: serve the model from a Modelfile with
+`PARAMETER num_ctx 32768` under the name the plans use. `manual-transcript --transcript-directory <dir>` writes each case's
 prompt to `<dir>/prompts/batch-NNN.md` and exits 3; paste each reply into
 `<dir>/responses/batch-NNN.json` under its case id and run again. Verdict tables land in the run's
-`verdict/` directory.
+`verdict/` directory, each case's outcome in `verdict_per_case/`. `report verdicts` pools the runs that
+share a cell and decides it among the A arms on false negatives (exact McNemar on each attack case,
+Holm within the cell); runs pool only when they answered the same cases with the same generator and
+prompt.
+
+```bash
+uv run bakeoff run controls --corpus ait_lds --data-root <dir> --queries $Q --split $S \
+    --plan config/sweeps/ait_lds_controls_1k.toml --cases-per-cell 40   # C1, C2: CPU, seconds
+```
+
+`run controls` answers the same cases with C1 (the classical detector, `--all-extras`) and C2 (the
+rules floor) and writes the same `verdict/` and `verdict_per_case/` tables, with no generator and
+no selection. Each case is judged by a forest fitted only on the windows before it, never on a
+window a reporting query is anchored in. It prints C1's shortcut check and C2's alert count.
 
 ## Data
 

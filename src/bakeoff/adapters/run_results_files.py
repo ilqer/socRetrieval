@@ -1,10 +1,13 @@
 """A committed run read back: its manifest, each cell's means and what each query scored
-(`parquet_result_sink`).
+(`parquet_result_sink`), or, for mode E, each verdict table and what each case scored.
 
 A run reported before per-query tables were written has means and nothing to test them with, so
 it is refused by name rather than read as a cell with no evidence; report it again with
-`run sweep --report --selection`. A run without its manifest is refused too: nothing would say
-what it held constant, so nothing could say which other runs it may share a cell with.
+`run sweep --report --selection`. A verdict table with no per-case table beside it is refused the
+same way; `run verdicts --resume-from` its trail writes a run that has one, reusing every case the
+trail holds rather than asking the generator again. A run without its manifest is refused too:
+nothing would say what it held constant, so nothing could say which other runs it may share a
+cell with.
 """
 
 from __future__ import annotations
@@ -20,11 +23,20 @@ from bakeoff.adapters.parquet_result_sink import (
     MANIFEST_NAME,
     PER_QUERY_DIRECTORY,
     RETRIEVAL_DIRECTORY,
+    VERDICT_DIRECTORY,
+    VERDICT_PER_CASE_DIRECTORY,
 )
+from bakeoff.adapters.sweep_progress_file import PROGRESS_SUFFIX
 from bakeoff.domain.decision_tables import RecordedArm, RecordedCell
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.queries import QueryClass
+from bakeoff.domain.result_rows import PER_CASE_COLUMN_BY_VERDICT_COLUMN
 from bakeoff.domain.run_manifest import RunManifest
+from bakeoff.domain.verdict_decision_tables import (
+    PRIMARY_RANKING_METRIC_NAME,
+    RecordedVerdictArm,
+    RecordedVerdictCell,
+)
 
 _CELL_COLUMNS = frozenset({"corpus_id", "query_class", "rung_size", "arm_id", "config_hash"})
 _COST_COLUMNS = frozenset(
@@ -47,6 +59,26 @@ def read_recorded_cells(run_directory: Path) -> tuple[RecordedCell, ...]:
     return tuple(
         _recorded_cell(means_path, run_directory / PER_QUERY_DIRECTORY / means_path.name, manifest)
         for means_path in sorted(retrieval.glob("*.parquet"))
+    )
+
+
+def read_recorded_verdict_cells(run_directory: Path) -> tuple[RecordedVerdictCell, ...]:
+    verdicts = run_directory / VERDICT_DIRECTORY
+    if not verdicts.is_dir():
+        raise InvalidConfigurationError(
+            f"{run_directory} holds no verdict tables; `run verdicts` writes them, and a sweep's "
+            "retrieval tables are read by `report tables`"
+        )
+    manifest = _read_manifest(run_directory / MANIFEST_NAME)
+    trail = run_directory.parent / f"{manifest.run_id}{PROGRESS_SUFFIX}"
+    return tuple(
+        _recorded_verdict_cell(
+            verdict_path,
+            run_directory / VERDICT_PER_CASE_DIRECTORY / verdict_path.name,
+            manifest,
+            trail,
+        )
+        for verdict_path in sorted(verdicts.glob("*.parquet"))
     )
 
 
@@ -129,6 +161,71 @@ def _recorded_arm(
             for name in metric_names
         },
     )
+
+
+def _recorded_verdict_cell(
+    verdict_path: Path, per_case_path: Path, manifest: RunManifest, trail: Path
+) -> RecordedVerdictCell:
+    if not per_case_path.is_file():
+        raise InvalidConfigurationError(
+            f"{verdict_path} has no per-case table beside it, so no difference in it can be "
+            f"tested; rerun `run verdicts` with `--resume-from {trail}`, which reuses the cases "
+            "the run answered rather than asking the generator again"
+        )
+    verdict_rows = pq.read_table(verdict_path).to_pylist()
+    case_rows = pq.read_table(per_case_path).to_pylist()
+    first = verdict_rows[0]
+    return RecordedVerdictCell(
+        corpus_id=str(first["corpus_id"]),
+        query_class=QueryClass(str(first["query_class"])),
+        rung_size=int(first["rung_size"]),
+        arms=tuple(
+            _recorded_verdict_arm(
+                row, [case for case in case_rows if case["arm_id"] == row["arm_id"]], per_case_path
+            )
+            for row in verdict_rows
+        ),
+        manifest=manifest,
+    )
+
+
+def _recorded_verdict_arm(
+    verdict_row: Mapping[str, object], case_rows: list[dict[str, object]], per_case_path: Path
+) -> RecordedVerdictArm:
+    arm_id = str(verdict_row["arm_id"])
+    if not case_rows:
+        raise InvalidConfigurationError(
+            f"{per_case_path} holds no case {arm_id} answered, though the verdict table beside it "
+            "reports the arm"
+        )
+    false_negative_column = PER_CASE_COLUMN_BY_VERDICT_COLUMN[PRIMARY_RANKING_METRIC_NAME]
+    return RecordedVerdictArm(
+        arm_id=arm_id,
+        generator_model_version=str(verdict_row["generator_model_version"]),
+        prompt_template_id=str(verdict_row["prompt_template_id"]),
+        false_negative_rate=_number(verdict_row[PRIMARY_RANKING_METRIC_NAME]),
+        missed_as_benign_rate=_number(verdict_row["missed_as_benign_rate"]),
+        false_positive_rate=_number(verdict_row["false_positive_rate"]),
+        unreadable_reply_rate=_number(verdict_row["unreadable_reply_rate"]),
+        gated_correctness=_number(verdict_row["gated_correctness"]),
+        tokens_per_case=_number(verdict_row["input_tokens_per_case"])
+        + _number(verdict_row["output_tokens_per_case"]),
+        p95_latency_ms=_number(verdict_row["p95_latency_ms"]),
+        case_query_ids=frozenset(str(case["query_id"]) for case in case_rows),
+        is_false_negative_by_query_id={
+            str(case["query_id"]): _flag(case[false_negative_column])
+            for case in case_rows
+            if case[false_negative_column] is not None
+        },
+    )
+
+
+def _flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise InvalidConfigurationError(
+            f"a per-case table holds {value!r} where a yes or no belongs"
+        )
+    return value
 
 
 def _number(value: object) -> float:

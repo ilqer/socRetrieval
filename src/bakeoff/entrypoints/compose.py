@@ -107,8 +107,17 @@ def register_every_arm() -> None:
     )
 
 
+def register_every_control() -> None:
+    """Imports each control so its `@register_control` runs, as `register_every_arm` does."""
+    from bakeoff.adapters import (  # noqa: F401, PLC0415
+        classical_detector,
+        rules_floor_detector,
+    )
+
+
 def compose(config_directory: Path | None = None) -> Composition:
     register_every_arm()
+    register_every_control()
     resolved = resolve_config_directory(config_directory)
     protocol = load_protocol_constants(resolved)
     corpora = load_corpus_manifest(resolved)

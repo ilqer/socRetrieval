@@ -142,15 +142,56 @@ class MeasuredConfiguration:
     """One configuration's numbers the moment they exist, and how far its split has got.
 
     What a sweep that dies keeps. The results table commits whole or not at all, so everything a
-    crash interrupts survives only as a trail of these, in the order they were measured.
+    crash interrupts survives only as a trail of these, in the order they were measured, and a
+    sweep resumed from that trail reads them back (`RecordedMeasurement`).
     """
 
     split_role: SplitRole
     run_configuration: RunConfiguration
+    cell_digest: str
+    """What the configuration was measured on that its config hash does not name: the build of
+    the rung, the side of the split, and every query on that side, in full and in order."""
     metrics: RetrievalMetrics
     selection_metric: str
     measurement_seconds: float
+    """What measuring it took, even when it was reused: then it is what it took the first time."""
+    is_reused: bool
+    """Read back from an earlier sweep's trail rather than measured by this one."""
     measured_count: int
-    """This one included, counted from the start of its split."""
+    """This one included, counted from the start of its split, reused ones too."""
     planned_count: int
     """Every measurement its split will take, so the trail says how far there is still to go."""
+
+    @property
+    def recorded(self) -> RecordedMeasurement:
+        """What a trail keeps of this measurement, and so what a resumed sweep reads back."""
+        return RecordedMeasurement(
+            config_hash=self.run_configuration.config_hash,
+            arm_cell_id=self.run_configuration.arm_cell_id,
+            split_role=self.split_role,
+            cell_digest=self.cell_digest,
+            metrics=self.metrics,
+            measurement_seconds=self.measurement_seconds,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedMeasurement:
+    """One configuration's numbers as a sweep's trail keeps them, read back by a later sweep.
+
+    What `run sweep --resume-from` reuses instead of measuring again. It is found again by
+    `reuse_key`: the config hash, the arm's slot in its cell, the side of the split and the cell
+    digest, so a measurement is reused only where nothing that determined it has changed. Its
+    costs come back with it, because they are what measuring it took.
+    """
+
+    config_hash: str
+    arm_cell_id: str
+    split_role: SplitRole
+    cell_digest: str
+    metrics: RetrievalMetrics
+    measurement_seconds: float
+
+    @property
+    def reuse_key(self) -> tuple[str, str, SplitRole, str]:
+        return (self.config_hash, self.arm_cell_id, self.split_role, self.cell_digest)

@@ -10,6 +10,20 @@ it is a function of the query and the rung, and nothing an arm does can change i
 
 Every measurement, on either split, reaches the progress trail the moment it is scored. The
 results table still commits whole or not at all; the trail is what a sweep that dies keeps.
+
+**A sweep handed that trail (`earlier_measurements`) measures only what it does not hold.** A
+tuning measurement is reused where its config hash, the arm's slot in its cell, the side of the
+split and the cell digest are all unchanged, and measured again otherwise. The cell digest is what
+the config hash leaves out: the build of the rung, which mode R leaves unresolved in
+`rung_manifest_hash` (a rung mined with Drain3 and one mined without share a hash), and every query
+on that side of the split, in full and in order. Selection reads nothing of a measurement but its
+metrics, so a resumed sweep closes on the winners an uninterrupted one would have, with the same
+scores. A reused measurement goes on the new trail too, with the costs it recorded, so the new
+trail can be resumed from in its turn.
+
+Reporting reuses nothing. A trail keeps each configuration's means but not what each query scored,
+and the per-query tables the paired tests read need both, so reporting is measured again. It is one
+configuration per arm per cell, cheap beside the selection it follows.
 """
 
 from __future__ import annotations
@@ -26,10 +40,11 @@ from bakeoff.domain.errors import (
 )
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.gold import GoldSet, compute_gold
+from bakeoff.domain.hashing import canonical_digest
 from bakeoff.domain.metrics import QueryOutcome, RetrievalMetrics, ScoringRequest
 from bakeoff.domain.pipeline_stages import Stage, StageCache, StagedPipeline
 from bakeoff.domain.protocol import ProtocolValue
-from bakeoff.domain.queries import EvaluationQuery, QueryClass
+from bakeoff.domain.queries import EvaluationQuery, QueryClass, digest_of_queries
 from bakeoff.domain.query_split import QuerySplit, SplitRole
 from bakeoff.domain.result_rows import retrieval_result_row
 from bakeoff.domain.retrieval import RetrievalResult
@@ -37,6 +52,7 @@ from bakeoff.domain.run_configuration import RunConfiguration
 from bakeoff.domain.sweep_plan import (
     ClosedSelection,
     MeasuredConfiguration,
+    RecordedMeasurement,
     SelectedConfiguration,
     SweepPlan,
 )
@@ -58,6 +74,8 @@ class SweepDependencies:
     reference_run: RunConfiguration
     """Every field the protocol holds constant across arms, resolved once. The sweep replaces the
     four coordinates of a cell and its arm's options, and touches nothing else."""
+    earlier_measurements: tuple[RecordedMeasurement, ...] = ()
+    """What an earlier sweep's trail holds, reused by selection wherever nothing has changed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +87,8 @@ class _Cell:
     split_role: SplitRole
     queries: tuple[EvaluationQuery, ...]
     gold_by_query_id: Mapping[str, GoldSet]
+    digest: str
+    """The slice, the side of the split and its queries: what a config hash does not name."""
 
 
 @dataclass(slots=True)
@@ -92,11 +112,26 @@ class RetrievalSweep:
         self._dependencies = dependencies
         self._events_by_rung: StageCache[tuple[NormalizedEvent, ...]] = StageCache()
         self._gold_by_cell: StageCache[Mapping[str, GoldSet]] = StageCache()
+        self._earlier_measurement_by_key = {
+            measurement.reuse_key: measurement for measurement in dependencies.earlier_measurements
+        }
+        self._reused_configuration_count = 0
+        self._measured_configuration_count = 0
 
     @property
     def gold_build_count(self) -> int:
         """How many times gold was actually computed, which a sweep is judged on."""
         return self._gold_by_cell.build_count
+
+    @property
+    def reused_configuration_count(self) -> int:
+        """How many configurations came back from an earlier sweep's trail, indexed by no arm."""
+        return self._reused_configuration_count
+
+    @property
+    def measured_configuration_count(self) -> int:
+        """How many configurations this sweep indexed and scored itself, on either split."""
+        return self._measured_configuration_count
 
     def select(self, plan: SweepPlan) -> ClosedSelection:
         """Each arm's single configuration per cell, chosen on the tuning split alone."""
@@ -185,7 +220,7 @@ class RetrievalSweep:
         tally: _Tally,
     ) -> float:
         run = self._run_configuration(plan, cell, arm_id, options)
-        row = retrieval_result_row(run, self._measure(plan, cell, run, tally).metrics)
+        row = retrieval_result_row(run, self._reused_or_measured(plan, cell, run, tally))
         try:
             score = row[metric_name]
         except KeyError as absent:
@@ -194,6 +229,21 @@ class RetrievalSweep:
                 f"{cell.query_class.value}, which its results table has no column for"
             ) from absent
         return float(score)
+
+    def _reused_or_measured(
+        self, plan: SweepPlan, cell: _Cell, run: RunConfiguration, tally: _Tally
+    ) -> RetrievalMetrics:
+        """The configuration's metrics from an earlier sweep's trail when it holds exactly this
+        configuration measured on exactly this cell, and measured here otherwise; on this sweep's
+        trail before it returns, either way."""
+        earlier = self._earlier_measurement_by_key.get(
+            (run.config_hash, run.arm_cell_id, cell.split_role, cell.digest)
+        )
+        if earlier is None:
+            return self._measure(plan, cell, run, tally).metrics
+        self._reused_configuration_count += 1
+        self._record(cell, run, earlier.metrics, earlier.measurement_seconds, tally, is_reused=True)
+        return earlier.metrics
 
     def _measure(
         self, plan: SweepPlan, cell: _Cell, run: RunConfiguration, tally: _Tally
@@ -207,20 +257,36 @@ class RetrievalSweep:
         )
         results = self._retrieve_every_query(arm, cell, request.deepest_metric_depth)
         metrics = self._dependencies.scorer.score(results, request)
+        self._measured_configuration_count += 1
+        measurement_seconds = clock.monotonic_seconds() - started_seconds
+        self._record(cell, run, metrics, measurement_seconds, tally, is_reused=False)
+        return _Measured(
+            metrics=metrics, outcomes=self._dependencies.scorer.score_each_query(results, request)
+        )
+
+    def _record(
+        self,
+        cell: _Cell,
+        run: RunConfiguration,
+        metrics: RetrievalMetrics,
+        measurement_seconds: float,
+        tally: _Tally,
+        *,
+        is_reused: bool,
+    ) -> None:
         tally.measured_count += 1
         self._dependencies.progress.record_measured(
             MeasuredConfiguration(
                 split_role=cell.split_role,
                 run_configuration=run,
+                cell_digest=cell.digest,
                 metrics=metrics,
                 selection_metric=self._selection_metric(cell.query_class),
-                measurement_seconds=clock.monotonic_seconds() - started_seconds,
+                measurement_seconds=measurement_seconds,
+                is_reused=is_reused,
                 measured_count=tally.measured_count,
                 planned_count=tally.planned_count,
             )
-        )
-        return _Measured(
-            metrics=metrics, outcomes=self._dependencies.scorer.score_each_query(results, request)
         )
 
     def _retrieve_every_query(
@@ -296,6 +362,14 @@ class RetrievalSweep:
             split_role=role,
             queries=queries,
             gold_by_query_id=gold_by_query_id,
+            digest=canonical_digest(
+                {
+                    "slice": _slice_identity(self._corpus_slice(plan, rung_size)),
+                    "query_class": query_class.value,
+                    "split_role": role.value,
+                    "queries": digest_of_queries(queries),
+                }
+            ),
         )
 
     def _gold_for_cell(

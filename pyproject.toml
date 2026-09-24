@@ -75,6 +75,7 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "src/bakeoff/entrypoints/cli.py" = ["T20"]
+"src/bakeoff/entrypoints/control_commands.py" = ["T20"]
 "src/bakeoff/entrypoints/corpus_commands.py" = ["T20"]
 "src/bakeoff/entrypoints/gold_commands.py" = ["T20"]
 "src/bakeoff/entrypoints/sweep_commands.py" = ["T20"]

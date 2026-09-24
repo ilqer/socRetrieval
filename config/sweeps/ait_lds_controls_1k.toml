@@ -1,0 +1,22 @@
+# Mode-E plan for the two controls that reach a verdict with no generator, C1 and C2, at the 1k
+# rung, where only POINT_LOOKUP has reporting queries. Read by `bakeoff run controls --plan`, which
+# answers the cases `run verdicts` draws for the same cell when given the same --queries, --split
+# and --cases-per-cell, and writes the same verdict and per-case tables. A control has no ranked
+# list, so each tries one configuration and needs no selection file. `ait_lds_controls.toml` is
+# this plan at 10k and 100k.
+#
+#   c1_classical            the protocol's forest (`controls.c1_classical`); nothing is set here.
+#   c2_rules_floor          alert_source_systems: AIT-LDS files Suricata's fast.log alerts under
+#                           the source system `suricata` (ARCHITECTURE 23). The 1k draw holds none
+#                           of them, so C2 fires on no case at this rung, and its run says so.
+
+corpus_id = "ait_lds"
+rung_sizes = [1000]
+query_classes = ["POINT_LOOKUP"]
+
+[[arms]]
+arm_id = "c1_classical"
+
+[[arms]]
+arm_id = "c2_rules_floor"
+options = [{ alert_source_systems = ["suricata"] }]
