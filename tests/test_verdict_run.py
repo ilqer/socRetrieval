@@ -223,6 +223,34 @@ def test_evidence_is_cut_at_the_class_top_k_and_shown_in_time_order(
 
 
 @pytest.mark.usefixtures("arms")
+def test_an_arm_that_tried_one_configuration_needs_no_selection(composition: Composition) -> None:
+    """A0, A5 and A6 each try one configuration: there is nothing to select, and an empty
+    selection must not stop them."""
+    sink = InMemoryResultSink()
+
+    verdict_run(composition, FakeGenerator(), sink).run(
+        PLAN, ClosedSelection(corpus_id=CORPUS_ID, chosen=())
+    )
+
+    assert len(sink.verdict_rows_of(f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}")) == 2
+
+
+@pytest.mark.usefixtures("arms")
+def test_an_arm_that_tried_several_needs_its_closed_selection(composition: Composition) -> None:
+    plan = SweepPlan(
+        corpus_id=CORPUS_ID,
+        rung_sizes=(RUNG_SIZE,),
+        query_classes=(QueryClass.POINT_LOOKUP,),
+        arms=(ArmSweep(LATEST_FIRST, ({}, {"window": 3})),),
+    )
+
+    with pytest.raises(SelectionSplitViolationError, match="no closed selection"):
+        verdict_run(composition, FakeGenerator(), InMemoryResultSink()).run(
+            plan, ClosedSelection(corpus_id=CORPUS_ID, chosen=())
+        )
+
+
+@pytest.mark.usefixtures("arms")
 def test_a_configuration_the_plan_never_offered_is_refused(composition: Composition) -> None:
     with pytest.raises(SelectionSplitViolationError, match="never offered"):
         verdict_run(composition, FakeGenerator(), InMemoryResultSink()).run(

@@ -21,7 +21,8 @@ from bakeoff.domain.agents import UNREADABLE_CALL, AgentTranscript, ToolCall
 _REASONING_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCED_BLOCK = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 _REPLY_KEPT_CHARACTERS = 500
-"""How much of an unreadable reply is kept in the transcript, for the model to see what it sent."""
+"""How much of an unreadable reply is kept in the transcript, for the model to see what it sent.
+Kept after its reasoning block is removed, or a reasoning model would be shown only its thinking."""
 
 
 class LocalServerAgentModel:
@@ -86,6 +87,17 @@ def read_call(reply: str) -> ToolCall:
         if isinstance(tool_name, str) and isinstance(arguments, dict):
             return ToolCall(
                 tool_name=tool_name,
-                arguments={str(name): str(value) for name, value in arguments.items()},
+                arguments={str(name): _as_text(value) for name, value in arguments.items()},
             )
-    return ToolCall(tool_name=UNREADABLE_CALL, arguments={"reply": reply[:_REPLY_KEPT_CHARACTERS]})
+    return ToolCall(tool_name=UNREADABLE_CALL, arguments={"reply": text[:_REPLY_KEPT_CHARACTERS]})
+
+
+def _as_text(value: object) -> str:
+    """An argument as text. A list is joined with commas: served models often write `finish`'s
+    ids as a JSON array although the prompt asks for text, and `str` would hand the arm
+    `"['e1', 'e2']"`, which names no event, so the case would score zero with nothing to say why."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return ", ".join(_as_text(item) for item in value)
+    return json.dumps(value)

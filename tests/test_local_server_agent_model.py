@@ -1,0 +1,309 @@
+"""The served agent model of A5 and A6, tested after (ARCHITECTURE section 13) against a server.
+
+The server is a real HTTP server on the loopback address answering as an OpenAI-compatible endpoint
+would, so the conversation sent, the protocol's settings and the reading of the reply all run for
+real. `read_call` is also tested on its own, over the replies a small served model actually writes.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterator, Mapping
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from bakeoff.adapters.local_server_agent_model import LocalServerAgentModel, read_call
+from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
+from bakeoff.domain.agents import (
+    UNREADABLE_CALL,
+    AgentTranscript,
+    AgentTurn,
+    ToolCall,
+    ToolSpecification,
+    event_ids_named_in,
+    finish_tool,
+)
+from bakeoff.domain.errors import GeneratorUnavailableError
+
+QUESTION = "Which host did svc-backup log on to after its failed attempts?"
+TOOLS = (
+    ToolSpecification(
+        name="bm25_search",
+        description="Search the logs with BM25.",
+        parameters={"query": "the words to search for", "results": "how many events to return"},
+    ),
+    finish_tool("event_ids", "the ids of the events that answer the question, comma-separated"),
+)
+SEARCH_CALL = '{"tool": "bm25_search", "arguments": {"query": "svc-backup logon"}}'
+
+
+def completion_saying(content: str) -> dict[str, object]:
+    return {
+        "model": "qwen3-8b",
+        "choices": [{"message": {"role": "assistant", "content": content}}],
+        "usage": {"prompt_tokens": 321, "completion_tokens": 45},
+    }
+
+
+class CompletionServer:
+    """Answers every POST with the completion it is told to, and keeps what it was sent."""
+
+    def __init__(self) -> None:
+        self.completion: Mapping[str, object] = completion_saying(SEARCH_CALL)
+        self.requests: list[dict[str, object]] = []
+        self.status = 200
+        server = self
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 - the name http.server calls
+                length = int(self.headers["Content-Length"])
+                server.requests.append(
+                    {"path": self.path, "body": json.loads(self.rfile.read(length))}
+                )
+                body = json.dumps(server.completion).encode("utf-8")
+                self.send_response(server.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_arguments: object) -> None:
+                """Silent: the suite's output is the suite's."""
+
+        self._http = HTTPServer(("127.0.0.1", 0), Endpoint)
+        self.url = f"http://127.0.0.1:{self._http.server_address[1]}"
+        self._thread = threading.Thread(
+            target=self._http.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
+        self._thread.start()
+
+    def only_request_body(self) -> dict[str, object]:
+        (request,) = self.requests
+        body = request["body"]
+        assert isinstance(body, dict)
+        return body
+
+    def close(self) -> None:
+        self._http.shutdown()
+        self._http.server_close()
+
+
+@pytest.fixture
+def completion_server() -> Iterator[CompletionServer]:
+    server = CompletionServer()
+    yield server
+    server.close()
+
+
+def served_agent(url: str) -> LocalServerAgentModel:
+    return LocalServerAgentModel(
+        LocalServerOptions(
+            base_url=url,
+            model="qwen3-8b",
+            temperature=0.0,
+            max_output_tokens=4000,
+            timeout_seconds=5.0,
+        )
+    )
+
+
+def transcript_after_two_calls() -> AgentTranscript:
+    """A budget of 5: two calls made, so 3 are left now, and 4 were left after the first."""
+    return AgentTranscript(
+        question=QUESTION,
+        tools=TOOLS,
+        turns=(
+            AgentTurn(
+                ToolCall("bm25_search", {"query": "svc-backup logon"}),
+                "[e1] 4625 svc-backup failed to log on to WS-7",
+            ),
+            AgentTurn(
+                ToolCall("bm25_search", {"query": "svc-backup WS-7", "results": "3"}),
+                "[e2] 4624 svc-backup logged on to WS-7",
+            ),
+        ),
+        calls_left=3,
+    )
+
+
+def test_the_model_is_shown_the_tools_the_question_and_every_earlier_call_with_its_output(
+    completion_server: CompletionServer,
+) -> None:
+    served_agent(completion_server.url).next_call(transcript_after_two_calls())
+
+    assert completion_server.only_request_body()["messages"] == [
+        {
+            "role": "system",
+            "content": (
+                "You answer a SOC analyst's question about security logs by calling tools, one "
+                "call per reply. Reply with exactly one JSON object and nothing else: "
+                '{"tool": "<name>", "arguments": {"<argument>": "<text>"}}. Every argument is '
+                "text.\nTools:\n"
+                "- bm25_search(query: the words to search for, results: how many events to "
+                "return): Search the logs with BM25.\n"
+                "- finish(event_ids: the ids of the events that answer the question, "
+                "comma-separated): End the search and hand over what answers the question."
+            ),
+        },
+        {"role": "user", "content": QUESTION},
+        {"role": "assistant", "content": SEARCH_CALL},
+        {
+            "role": "user",
+            "content": (
+                "Output of bm25_search:\n[e1] 4625 svc-backup failed to log on to WS-7\n\n"
+                "Calls left: 4"
+            ),
+        },
+        {
+            "role": "assistant",
+            "content": (
+                '{"tool": "bm25_search", "arguments": {"query": "svc-backup WS-7", "results": "3"}}'
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                "Output of bm25_search:\n[e2] 4624 svc-backup logged on to WS-7\n\nCalls left: 3"
+            ),
+        },
+    ]
+
+
+def test_a_transcript_with_no_calls_yet_is_the_system_message_and_the_question(
+    completion_server: CompletionServer,
+) -> None:
+    transcript = AgentTranscript(question=QUESTION, tools=TOOLS, turns=(), calls_left=5)
+
+    served_agent(completion_server.url).next_call(transcript)
+
+    messages = completion_server.only_request_body()["messages"]
+    assert isinstance(messages, list)
+    assert [message["role"] for message in messages] == ["system", "user"]
+    assert messages[1]["content"] == QUESTION
+
+
+def test_the_server_is_asked_at_the_protocols_settings(
+    completion_server: CompletionServer,
+) -> None:
+    served_agent(completion_server.url).next_call(transcript_after_two_calls())
+
+    (request,) = completion_server.requests
+    body = completion_server.only_request_body()
+    assert request["path"] == "/v1/chat/completions"
+    assert body["model"] == "qwen3-8b"
+    assert body["temperature"] == 0.0
+    assert body["max_tokens"] == 4000
+    assert body["stream"] is False
+
+
+def test_the_call_in_the_servers_reply_is_the_next_call(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.completion = completion_saying(
+        '<think>e2 is the logon.</think>\n{"tool": "finish", "arguments": {"event_ids": "e2"}}'
+    )
+
+    call = served_agent(completion_server.url).next_call(transcript_after_two_calls())
+
+    assert call == ToolCall("finish", {"event_ids": "e2"})
+
+
+def test_the_model_id_is_the_name_the_server_knows_the_model_by() -> None:
+    assert served_agent("http://127.0.0.1:8080").model_id == "qwen3-8b"
+
+
+def test_a_server_that_reports_no_usage_is_refused_rather_than_estimated_for(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.completion = {
+        "choices": [{"message": {"role": "assistant", "content": SEARCH_CALL}}]
+    }
+
+    with pytest.raises(GeneratorUnavailableError, match="never estimated"):
+        served_agent(completion_server.url).next_call(transcript_after_two_calls())
+
+
+def test_a_server_that_answers_with_an_error_is_named(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.status = 503
+
+    with pytest.raises(GeneratorUnavailableError, match="503"):
+        served_agent(completion_server.url).next_call(transcript_after_two_calls())
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(SEARCH_CALL, id="plain json"),
+        pytest.param(
+            'One call, in {"tool", "arguments"} form:\n```json\n' + SEARCH_CALL + "\n```",
+            id="in a json fence after prose with braces",
+        ),
+        pytest.param(
+            '<think>Search first; {"tool": "finish"} comes later.</think>\n' + SEARCH_CALL,
+            id="after a reasoning block with braces",
+        ),
+    ],
+)
+def test_a_call_is_read_from_the_ways_a_served_model_writes_one(reply: str) -> None:
+    assert read_call(reply) == ToolCall("bm25_search", {"query": "svc-backup logon"})
+
+
+def test_every_argument_value_is_read_as_text() -> None:
+    call = read_call('{"tool": "bm25_search", "arguments": {"query": "svc-backup", "results": 5}}')
+
+    assert call == ToolCall("bm25_search", {"query": "svc-backup", "results": "5"})
+
+
+def test_a_call_without_arguments_is_read_as_having_none() -> None:
+    assert read_call('{"tool": "finish"}') == ToolCall("finish", {})
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param("I would search the logon events for svc-backup first.", id="prose"),
+        pytest.param(
+            '[{"tool": "bm25_search", "arguments": {"query": "svc-backup"}}, '
+            '{"tool": "finish", "arguments": {"event_ids": "e1"}}]',
+            id="two calls in a json array",
+        ),
+        pytest.param(
+            '{"name": "bm25_search", "arguments": {"query": "svc-backup"}}', id="no tool named"
+        ),
+        pytest.param('{"tool": 7, "arguments": {"query": "svc-backup"}}', id="tool not text"),
+        pytest.param(
+            '{"tool": "bm25_search", "arguments": ["svc-backup"]}', id="arguments as a list"
+        ),
+        pytest.param('{"tool": "bm25_search", "arguments": "svc-backup"}', id="arguments as text"),
+    ],
+)
+def test_a_reply_no_call_can_be_read_from_is_an_unreadable_call_keeping_the_reply(
+    reply: str,
+) -> None:
+    assert read_call(reply) == ToolCall(UNREADABLE_CALL, {"reply": reply})
+
+
+def test_an_unreadable_reply_is_kept_only_up_to_its_first_500_characters() -> None:
+    call = read_call("a" * 500 + "b" * 100)
+
+    assert call == ToolCall(UNREADABLE_CALL, {"reply": "a" * 500})
+
+
+def test_a_finish_call_listing_its_ids_as_a_json_array_still_names_each_id() -> None:
+    call = read_call('{"tool": "finish", "arguments": {"event_ids": ["e1", "e2"]}}')
+
+    assert event_ids_named_in(call.arguments["event_ids"]) == ("e1", "e2")
+
+
+def test_an_unreadable_reply_is_kept_without_its_reasoning_block() -> None:
+    call = read_call("<think>" + "x" * 900 + "</think>I think the answer is e1")
+
+    assert call == ToolCall(UNREADABLE_CALL, {"reply": "I think the answer is e1"})
+
+
+def test_a_true_argument_is_the_json_spelling() -> None:
+    assert read_call('{"tool": "t", "arguments": {"flag": true}}').arguments == {"flag": "true"}

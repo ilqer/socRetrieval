@@ -45,7 +45,7 @@ from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.query_split import QuerySplit, SplitRole
 from bakeoff.domain.retrieval import RetrievalResult
 from bakeoff.domain.run_configuration import RunConfiguration
-from bakeoff.domain.sweep_plan import ClosedSelection, SelectedConfiguration, SweepPlan
+from bakeoff.domain.sweep_plan import ClosedSelection, SweepPlan
 from bakeoff.domain.verdict_scoring import AnsweredCase
 from bakeoff.domain.verdicts import TokenPrices
 
@@ -105,10 +105,8 @@ class VerdictRun:
             }
             depth = self._dependencies.arms.protocol.require_integer(f"top_k.{query_class.value}")
             for arm in plan.arms:
-                configuration = self._closed_configuration(
-                    plan, selection, arm.arm_id, rung_size, query_class
-                )
-                retriever = build_arm(arm.arm_id, self._dependencies.arms, configuration.options)
+                options = self._closed_options(plan, selection, arm.arm_id, rung_size, query_class)
+                retriever = build_arm(arm.arm_id, self._dependencies.arms, options)
                 statistics = retriever.index(corpus_slice)
                 answered: list[AnsweredCase] = []
                 for query in cases_to_run:
@@ -134,9 +132,7 @@ class VerdictRun:
                     self._dependencies.arms.protocol, query_class, gold_by_query_id, statistics
                 )
                 self._dependencies.sink.record_verdict(
-                    self._run_configuration(
-                        plan, rung_size, query_class, arm.arm_id, configuration.options
-                    ),
+                    self._run_configuration(plan, rung_size, query_class, arm.arm_id, options),
                     self._dependencies.scorer.score(answered, request, self._dependencies.prices),
                 )
                 scored_cell_count += 1
@@ -199,27 +195,35 @@ class VerdictRun:
             lines.sort(key=lambda line: (line.timestamp_utc, line.event_id))
         return tuple(lines)
 
-    def _closed_configuration(
+    def _closed_options(
         self,
         plan: SweepPlan,
         selection: ClosedSelection,
         arm_id: str,
         rung_size: int,
         query_class: QueryClass,
-    ) -> SelectedConfiguration:
+    ) -> Mapping[str, ProtocolValue]:
+        """The configuration selection closed on, or the only one an arm ever tried.
+
+        An arm whose plan offers one configuration has nothing to select, so it needs no entry in
+        the selection: A0, A5 and A6 each try one, and a mode-R pass of an agent over the tuning
+        split to "choose" its only option would spend generations on no decision at all.
+        """
+        planned = next(arm for arm in plan.arms if arm.arm_id == arm_id)
         if not selection.covers(arm_id, rung_size, query_class):
+            if planned.swept_configuration_count == 1:
+                return planned.options_to_try[0]
             raise SelectionSplitViolationError(
                 f"{arm_id} has no closed selection for {rung_size}/{query_class.value}, so the "
                 "reporting split stays unread"
             )
         configuration = selection.for_cell(arm_id, rung_size, query_class)
-        planned = next(arm for arm in plan.arms if arm.arm_id == arm_id)
         if not planned.offers(configuration.options):
             raise SelectionSplitViolationError(
                 f"{arm_id} was selected at {rung_size}/{query_class.value} with "
                 f"{dict(configuration.options)}, which the plan never offered"
             )
-        return configuration
+        return configuration.options
 
     def _corpus_slice(self, plan: SweepPlan, rung_size: int) -> CorpusSlice:
         try:

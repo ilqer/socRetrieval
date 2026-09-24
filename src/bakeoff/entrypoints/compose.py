@@ -28,6 +28,7 @@ from bakeoff.adapters.drain3_template_miner import Drain3Options, Drain3Template
 from bakeoff.adapters.environment import hardware_profile, short_file_digest
 from bakeoff.adapters.fixture_corpus_loader import FixtureCorpusLoader
 from bakeoff.adapters.huggingface_tokeniser import HuggingFaceTokenCounter
+from bakeoff.adapters.local_server_agent_model import LocalServerAgentModel
 from bakeoff.adapters.local_server_generator import LocalServerGenerator
 from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator
 from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
@@ -43,6 +44,7 @@ from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies
 from bakeoff.application.control_registry import ControlDependencies
 from bakeoff.application.ports import (
+    AgentModel,
     Classifier,
     Clock,
     CorpusLoader,
@@ -68,6 +70,9 @@ TEMPLATE_MINING_CHOICES = ("drain3", "none")
 LOCAL_SERVER = "local-server"
 MANUAL_TRANSCRIPT = "manual-transcript"
 GENERATOR_CHOICES = (LOCAL_SERVER, MANUAL_TRANSCRIPT)
+LOCAL_SERVER_URL_VARIABLE = "BAKEOFF_LOCAL_SERVER_URL"
+DEFAULT_LOCAL_SERVER_URL = "http://127.0.0.1:8080"
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +218,28 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
             )
         return HuggingFaceTokenCounter(model_id=str(chosen))
 
+    def new_agent_model(options: Mapping[str, ProtocolValue]) -> AgentModel:
+        """The model inside A5 and A6, served on the box like the generator.
+
+        Named by the arm's `agent_model` option, so it enters the config hash; where it is served
+        is the environment's (`BAKEOFF_LOCAL_SERVER_URL`), resolved here as section 7 orders.
+        """
+        chosen = options.get("agent_model")
+        if chosen is None or not str(chosen).strip():
+            raise InvalidConfigurationError(
+                "A5 and A6 need agent_model in their options: the model their loop runs on"
+            )
+        protocol = composition.protocol
+        return LocalServerAgentModel(
+            LocalServerOptions(
+                base_url=os.environ.get(LOCAL_SERVER_URL_VARIABLE, DEFAULT_LOCAL_SERVER_URL),
+                model=str(chosen),
+                temperature=protocol.require_decimal("generator.temperature"),
+                max_output_tokens=protocol.require_integer("generator.max_output_tokens"),
+                timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+            )
+        )
+
     return ArmDependencies(
         protocol=composition.protocol,
         event_store=event_store,
@@ -222,6 +249,7 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
         new_embedding_model=new_embedding_model,
         new_reranker=new_reranker,
         new_token_counter=new_token_counter,
+        new_agent_model=new_agent_model,
     )
 
 
