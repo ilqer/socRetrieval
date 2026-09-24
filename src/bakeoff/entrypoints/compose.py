@@ -28,10 +28,11 @@ from bakeoff.adapters.drain3_template_miner import Drain3Options, Drain3Template
 from bakeoff.adapters.environment import hardware_profile, short_file_digest
 from bakeoff.adapters.fixture_corpus_loader import FixtureCorpusLoader
 from bakeoff.adapters.huggingface_tokeniser import HuggingFaceTokenCounter
-from bakeoff.adapters.local_server_generator import LocalServerGenerator, LocalServerOptions
+from bakeoff.adapters.local_server_generator import LocalServerGenerator
 from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator
 from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
+from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
 from bakeoff.adapters.protocol_file import load_protocol_constants
 from bakeoff.adapters.sentence_transformers_models import (
     CrossEncoderReranker,
@@ -85,6 +86,7 @@ def register_every_arm() -> None:
     """Imports each arm so its `@register_arm` runs. One line per arm, and nothing else
     anywhere refers to an arm by name (ARCHITECTURE section 6.4)."""
     from bakeoff.adapters import (  # noqa: F401, PLC0415
+        agent_bm25_arm,
         bm25_arm,
         dense_arm,
         hybrid_arms,

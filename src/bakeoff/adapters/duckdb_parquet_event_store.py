@@ -12,6 +12,7 @@ import pyarrow as pa
 from bakeoff.adapters.event_row import (
     EVENT_COLUMNS,
     EventRow,
+    arrow_type_of,
     to_event_row,
     to_normalized_event,
 )
@@ -91,7 +92,7 @@ class DuckDbParquetEventStore:
 def _write_parquet(rows: list[EventRow], destination: Path) -> None:
     """Hands DuckDB one columnar table; inserting row by row took minutes at 100k events."""
     columns = {column: [getattr(row, column) for row in rows] for column in EVENT_COLUMNS}
-    schema = pa.schema([pa.field(column, _column_type(column)) for column in EVENT_COLUMNS])
+    schema = pa.schema([pa.field(column, arrow_type_of(column)) for column in EVENT_COLUMNS])
     table = pa.table(columns, schema=schema)
     connection = duckdb.connect(":memory:")
     try:
@@ -99,15 +100,6 @@ def _write_parquet(rows: list[EventRow], destination: Path) -> None:
         connection.execute("COPY events TO ? (FORMAT PARQUET)", [str(destination)])
     finally:
         connection.close()
-
-
-def _column_type(column: str) -> pa.DataType:
-    """Everything is text except the instant and the masked-out template parameters."""
-    if column == "timestamp_utc":
-        return pa.timestamp("us")
-    if column == "template_parameters":
-        return pa.list_(pa.string())
-    return pa.string()
 
 
 def _flush_to_disk(path: Path) -> None:

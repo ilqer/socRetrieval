@@ -17,6 +17,7 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from bakeoff.domain.agents import AgentTranscript, ToolCall
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent, TemplateAssignment
 from bakeoff.domain.metrics import (
     QueryOutcome,
@@ -166,6 +167,16 @@ class TokenCounter(Protocol):
     def model_id(self) -> str: ...
 
     def count(self, text: str) -> int: ...
+
+
+class AgentModel(Protocol):
+    """The model inside A5 and A6: shown the question, the tools and every call so far, it names
+    the next call. A local server on the box, a scripted fake in the suite (ARCHITECTURE 6.3)."""
+
+    @property
+    def model_id(self) -> str: ...
+
+    def next_call(self, transcript: AgentTranscript) -> ToolCall: ...
 
 
 class Retriever(Protocol):

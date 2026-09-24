@@ -16,8 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from bakeoff.adapters.local_server_generator import LocalServerGenerator, LocalServerOptions
+from bakeoff.adapters.local_server_generator import LocalServerGenerator
 from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator, case_id_of
+from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
 from bakeoff.domain.errors import (
     AwaitingManualResponseError,
     GeneratorUnavailableError,
