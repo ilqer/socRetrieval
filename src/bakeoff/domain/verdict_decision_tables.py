@@ -168,12 +168,20 @@ class VerdictCellReport:
 
     @property
     def generator_model_version(self) -> str:
-        """The generator every arm of the cell was put to: `report_verdict_cell` refuses two."""
-        return self.evidence.arms[0].generator_model_version
+        """The generator every arm of the cell was put to: `report_verdict_cell` refuses two.
+
+        Read off an arm that read a prompt, never whichever run was passed first: C1 and C2 answer
+        without a generator, and a controls run passed first would otherwise name a detector as
+        the cell's generator."""
+        return self._put_to_a_generator.generator_model_version
 
     @property
     def prompt_template_id(self) -> str:
-        return self.evidence.arms[0].prompt_template_id
+        return self._put_to_a_generator.prompt_template_id
+
+    @property
+    def _put_to_a_generator(self) -> RecordedVerdictArm:
+        return next(arm for arm in self.evidence.arms if arm.reads_a_prompt)
 
     def difference_from_leader(self, arm_id: str) -> DifferenceFromLeader:
         """The decision's own comparison of the arm against the leader, turned round from attacks
@@ -290,8 +298,11 @@ def _require_one_generator_and_prompt(evidence: VerdictCellEvidence) -> None:
 
 
 def _require_the_same_cases(evidence: VerdictCellEvidence) -> None:
-    """Every arm, controls included, answered the same cases, or a rate beside the decision would
-    answer a different question. Runs drawn with another `--cases-per-cell` meet here."""
+    """Every arm, controls included, answered the same cases and counted the same ones as attacks,
+    or a rate beside the decision would answer a different question. Runs drawn with another
+    `--cases-per-cell` meet the first check; a run scored after a query's label changed meets the
+    second, since its cases keep their identifiers and only the attack set moves. The arms get the
+    second from the paired test as well; the controls get it only here."""
     first = evidence.arms[0]
     for arm in evidence.arms[1:]:
         unpaired = first.case_query_ids.symmetric_difference(arm.case_query_ids)
@@ -300,6 +311,15 @@ def _require_the_same_cases(evidence: VerdictCellEvidence) -> None:
                 f"{evidence.cell_id}: {first.arm_id} and {arm.arm_id} answered different cases, "
                 f"so they cannot be paired: {sorted(unpaired)}. Report runs drawn with the same "
                 "--cases-per-cell together"
+            )
+        relabelled = set(first.is_false_negative_by_query_id).symmetric_difference(
+            arm.is_false_negative_by_query_id
+        )
+        if relabelled:
+            raise InvalidConfigurationError(
+                f"{evidence.cell_id}: {first.arm_id} and {arm.arm_id} counted different cases as "
+                f"attacks, so their false-negative rates are over different sets: "
+                f"{sorted(relabelled)}. Score both against the same ground truth"
             )
 
 

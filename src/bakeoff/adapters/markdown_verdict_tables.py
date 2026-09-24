@@ -41,7 +41,8 @@ def render_verdict_decision_tables(
         "outcome, counting seeds rather than paraphrases: exact McNemar, Holm-Bonferroni across "
         f"the cell's arms, alpha = {settings.alpha} (protocol 4.6). An arm wins only by beating "
         "every other arm; otherwise the cell lists the tied set, ordered by tokens per case and "
-        "then p95 latency. Controls (C0 oracle, C3 shortcuts) are shown beside the arms and never "
+        "then p95 latency. Controls (C0 oracle, C1 classical detector, C2 rules floor, C3 "
+        "shortcuts) are shown beside the arms and never "
         "compete. The minimum detectable difference (MDD) is in FN rate, for the leader against "
         f"the runner-up, at {settings.minimum_detectable_difference_power:.0%} power "
         "(protocol 4.4).",

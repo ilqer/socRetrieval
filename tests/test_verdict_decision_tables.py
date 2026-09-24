@@ -226,6 +226,36 @@ def test_each_attack_seed_counts_once_in_the_rate_the_leader_is_chosen_on() -> N
     assert report.attack_seed_count == 115
 
 
+def test_the_cell_names_the_arms_generator_even_when_a_control_comes_first() -> None:
+    """A controls run passed first to `report verdicts` must not name a detector as generator."""
+    detector = verdict_arm(
+        "c1_classical",
+        ATTACK_QUERY_IDS,
+        generator_model_version="c1_classical:random_forest_100_sqrt",
+        prompt_template_id=NO_PROMPT_TEMPLATE_ID,
+    )
+
+    report = report_verdict_cell(
+        evidence_of(detector, verdict_arm("a1_bm25", first_attacks(12)), verdict_arm("a3_hybrid")),
+        SETTINGS,
+    )
+
+    assert (report.generator_model_version, report.prompt_template_id) == (GENERATOR, PROMPT)
+
+
+def test_a_control_scored_against_another_attack_set_is_refused() -> None:
+    """Same case identifiers, another set of attacks: a label changed between the two runs."""
+    relabelled = verdict_arm("c0_oracle", attack_query_ids=ATTACK_QUERY_IDS[:-1])
+
+    with pytest.raises(InvalidConfigurationError, match="counted different cases as attacks"):
+        report_verdict_cell(
+            evidence_of(
+                verdict_arm("a1_bm25", first_attacks(12)), verdict_arm("a3_hybrid"), relabelled
+            ),
+            SETTINGS,
+        )
+
+
 def test_a_control_that_reads_no_prompt_sits_beside_the_arms_whatever_they_were_put_to() -> None:
     """C1 and C2 decide without a generator, so no generator of theirs can differ from the arms'."""
     detector = verdict_arm(
