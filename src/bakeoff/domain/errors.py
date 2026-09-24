@@ -93,3 +93,12 @@ class MalformedSplitFileError(BakeoffError):
 
 class MalformedSweepPlanError(BakeoffError):
     """A sweep plan file does not match the plan schema; it is refused, not partly run."""
+
+
+class AwaitingManualResponseError(BakeoffError):
+    """The manual transcript path wrote prompts and has no replies to them yet. Not a failure of
+    the run: paste the replies where the message says and run it again."""
+
+
+class GeneratorUnavailableError(BakeoffError):
+    """The generator could not be reached, or replied with something other than a completion."""

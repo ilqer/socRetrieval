@@ -28,6 +28,7 @@ from bakeoff.domain.errors import (
     UnparseableRecordError,
 )
 from bakeoff.domain.events import EventLabels, NormalizedEvent
+from bakeoff.domain.prompts import AnswerVocabulary
 
 ARCHIVE_SUFFIX: Final = "_no-pcaps.zip"
 GATHER_ROOT: Final = "gather/"
@@ -131,6 +132,17 @@ class AitLdsCorpusLoader:
         if not archives:
             raise CorpusNotAvailableError(f"no AIT-LDS archives (*{ARCHIVE_SUFFIX}) in {data_root}")
         return (event for archive_path in archives for event in _load_testbed(archive_path))
+
+    def answer_vocabulary(self, data_root: Path) -> AnswerVocabulary:
+        """The testbeds are the archives placed under the data root; the steps are `STEP_LABELS`."""
+        archives = sorted(data_root.glob(f"*{ARCHIVE_SUFFIX}"))
+        if not archives:
+            raise CorpusNotAvailableError(f"no AIT-LDS archives (*{ARCHIVE_SUFFIX}) in {data_root}")
+        return AnswerVocabulary(
+            run_noun="testbed",
+            run_ids=tuple(archive.name.removesuffix(ARCHIVE_SUFFIX) for archive in archives),
+            step_labels=STEP_LABELS,
+        )
 
 
 def _load_testbed(archive_path: Path) -> Iterator[NormalizedEvent]:

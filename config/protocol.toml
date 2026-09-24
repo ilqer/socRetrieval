@@ -401,6 +401,11 @@ value = 4000
 status = "frozen"
 source = "§3 r33 · 2000 caused truncated answers on SOC logs [2603.18196] — the only log datapoint"
 
+[generator.mode_e_case_sample_seed]
+value = 20260924
+status = "frozen"
+source = "Project decision 2026-09-24 · mode E runs on a stratified subset of each cell's reporting split (ARCHITECTURE 6.2), and the draw is seeded and written down (ARCHITECTURE 10). Drawn per cell from this seed and the cell's name, so one cell's draw does not move when another's does"
+
 [generator.abstention_threshold]
 value = "calibrate_on_null_queries_in_mode_r"
 status = "no_evidence"

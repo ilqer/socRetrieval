@@ -11,6 +11,7 @@ from bakeoff.adapters.fixture_normalizer import normalize_fixture_record
 from bakeoff.adapters.raw_log_record import RawLogRecord
 from bakeoff.domain.errors import CorpusNotAvailableError, DanglingLabelError
 from bakeoff.domain.events import EventLabels, NormalizedEvent
+from bakeoff.domain.prompts import AnswerVocabulary
 
 LABELS_FILE_NAME: Final = "labels.csv"
 LOG_FILE_PATTERN: Final = "*.log"
@@ -43,6 +44,15 @@ class FixtureCorpusLoader:
         # files interleave, so file position must never stand in for time. Identifier breaks ties.
         events.sort(key=lambda event: (event.timestamp_utc, event.event_id))
         return iter(events)
+
+    def answer_vocabulary(self, data_root: Path) -> AnswerVocabulary:
+        """The runs and steps its labels name, in the order the labels file first names them."""
+        labels = _read_labels(data_root / LABELS_FILE_NAME).values()
+        return AnswerVocabulary(
+            run_noun="run",
+            run_ids=tuple(dict.fromkeys(label.run_id for label in labels)),
+            step_labels=tuple(dict.fromkeys(label.step_label for label in labels)),
+        )
 
 
 def _read_labels(labels_path: Path) -> dict[LineAddress, EventLabels]:

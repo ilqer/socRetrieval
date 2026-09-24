@@ -24,12 +24,12 @@ from bakeoff.domain.metrics import (
     ScoringRequest,
     VerdictMetrics,
 )
+from bakeoff.domain.prompts import AnswerVocabulary, Prompt
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.retrieval import (
     IndexedDocument,
     IndexStatistics,
     RetrievalResult,
-    RetrievedEvidence,
     ScoredDocument,
 )
 from bakeoff.domain.run_configuration import RunConfiguration
@@ -56,6 +56,10 @@ class CorpusLoader(Protocol):
     def corpus_id(self) -> str: ...
 
     def load(self, data_root: Path) -> Iterator[NormalizedEvent]: ...
+
+    def answer_vocabulary(self, data_root: Path) -> AnswerVocabulary:
+        """The corpus's own names for its runs and steps, which the mode-E prompt lists."""
+        ...
 
 
 class TemplateMiner(Protocol):
@@ -176,7 +180,12 @@ class Retriever(Protocol):
 
 
 class Generator(Protocol):
-    """A local server, a manual transcript path, and a deterministic fake."""
+    """A local server, a manual transcript path, and a deterministic fake.
+
+    Handed the finished prompt rather than the evidence: the prompt is built once, by the mode-E
+    runner (`domain/prompts.py`), so every generator reads the identical text and none of them
+    renders, orders or cuts evidence in a way of its own.
+    """
 
     @property
     def provider(self) -> str: ...
@@ -184,9 +193,7 @@ class Generator(Protocol):
     @property
     def model_version(self) -> str: ...
 
-    def generate(
-        self, query: EvaluationQuery, evidence: Sequence[RetrievedEvidence]
-    ) -> GenerationResult: ...
+    def generate(self, query: EvaluationQuery, prompt: Prompt) -> GenerationResult: ...
 
 
 class Classifier(Protocol):
