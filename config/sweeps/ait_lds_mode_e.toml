@@ -1,0 +1,20 @@
+# Mode-E plan for A5 and A6 at the 10k and 100k rungs, for the three query classes. See
+# `ait_lds_mode_e_1k.toml` for the generator and the agent model. A0 is not here: it is the
+# smallest rung's arm (BUILD-PLAN phase 3 item 6), and at 10k the rung alone is several times the
+# window.
+
+corpus_id = "ait_lds"
+rung_sizes = [10000, 100000]
+query_classes = ["POINT_LOOKUP", "PRECEDENT", "CHAIN"]
+
+[[arms]]
+arm_id = "a5_text_to_query"
+options = [
+  { agent_model = "qwen3-8b" },
+]
+
+[[arms]]
+arm_id = "a6_agent_bm25"
+options = [
+  { agent_model = "qwen3-8b" },
+]

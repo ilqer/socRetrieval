@@ -1,0 +1,41 @@
+# Mode-E plan for the arms that exist only in mode E (protocol 4.1: A0, A5 and A6 have no ranked
+# list), at the 1k rung, where only POINT_LOOKUP has reporting queries. Read by
+# `bakeoff run verdicts --plan`. Each arm tries one configuration, so it needs no selection file;
+# the mode-R arms are run in mode E from their own plans with the selection those sweeps printed.
+#
+# The generator, chosen 2026-09-24 (ARCHITECTURE 6.2 asks for a strong general instruct model, the
+# security-tuned 8B having been demoted on measured evidence): Qwen3-8B, served on the box at 4-bit
+# under the name `qwen3-8b` (llama.cpp `llama-server --alias qwen3-8b`, or an Ollama tag of that
+# name). It fits the 16 GB card with its native 32,768-token window, and it shares its tokeniser's
+# vocabulary with the embedding model already in use.
+#
+# A0 runs at the smallest rung only (BUILD-PLAN phase 3 item 6).
+#   context_window_tokens   32768: Qwen3-8B's native window (131,072 needs YaRN, which the served
+#                           model does not switch on).
+#   prompt_overhead_tokens  463: the largest templated prompt with no evidence over the 301
+#                           queries, measured 2026-09-24 with the Qwen3 tokeniser's vocabulary
+#                           (`domain/prompts.py` at PROMPT_TEMPLATE_ID verdict-prompt-v1). Measure
+#                           again whenever the prompt template changes.
+#   generator_model         the tokeniser A0 counts the rung with.
+
+corpus_id = "ait_lds"
+rung_sizes = [1000]
+query_classes = ["POINT_LOOKUP"]
+
+[[arms]]
+arm_id = "a0_long_context"
+options = [
+  { context_window_tokens = 32768, prompt_overhead_tokens = 463, generator_model = "Qwen/Qwen3-8B" },
+]
+
+[[arms]]
+arm_id = "a5_text_to_query"
+options = [
+  { agent_model = "qwen3-8b" },
+]
+
+[[arms]]
+arm_id = "a6_agent_bm25"
+options = [
+  { agent_model = "qwen3-8b" },
+]
