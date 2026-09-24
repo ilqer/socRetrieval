@@ -17,7 +17,52 @@ from datetime import datetime
 
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.events import NormalizedEvent
+from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.sampling_units import group_into_session_windows
+
+C1_SETTINGS_PATH = "controls.c1_classical"
+
+
+def chronological_train_share(protocol: ProtocolConstants) -> float:
+    """The earlier share of a rung a supervised classifier is fitted on (`controls.c1_classical`).
+
+    The protocol spells the split as `chronological_80_20`, so the number lives there and this
+    reads it. A protocol that changes the split and a classifier that did not would disagree
+    silently, which is the one failure a constant in two places always eventually produces. C1 is
+    fitted on it, and S3 judges every field on it as well: S3 is the check C1's features must
+    pass, so a field it flags is one that leaks on the later data C1 is judged on.
+    """
+    settings = protocol.require_mapping(C1_SETTINGS_PATH)
+    spelled = str(settings.get("split", ""))
+    parts = spelled.split("_")
+    if len(parts) != 3 or parts[0] != "chronological" or not parts[1].isdigit():
+        raise InvalidConfigurationError(
+            f"{C1_SETTINGS_PATH}.split reads {spelled!r}; a chronological split is spelled "
+            "chronological_<train>_<test>"
+        )
+    return int(parts[1]) / 100.0
+
+
+def chronological_cut(item_count: int, train_share: float, unit_name: str) -> int:
+    """How many of `item_count` items, in time order, fall on the earlier, fitted side.
+
+    Refused when either side would be empty. A classifier fitted on nothing answers every item the
+    same, and one judged on nothing reports a score that measured nothing; either would be written
+    down as a result.
+    """
+    if not 0.0 < train_share < 1.0:
+        raise InvalidConfigurationError(
+            f"a training share of {train_share} leaves one side of the split empty"
+        )
+    cut = int(item_count * train_share)
+    if cut == 0 or cut == item_count:
+        # The share is legal and the split still empties a side, which a rung of one or two
+        # windows does at 80/20.
+        raise InvalidConfigurationError(
+            f"{item_count} {unit_name}(s) do not divide {train_share:.0%} / "
+            f"{1 - train_share:.0%} with anything on both sides"
+        )
+    return cut
 
 
 def message_type_of(event: NormalizedEvent) -> str:
@@ -96,19 +141,7 @@ class WindowedRung:
         seen. Every published evaluation that split log data randomly reported numbers that did
         not survive a time-ordered split.
         """
-        if not 0.0 < train_share < 1.0:
-            raise InvalidConfigurationError(
-                f"a training share of {train_share} leaves one side of the split empty"
-            )
-        cut = int(len(self.windows) * train_share)
-        if cut == 0 or cut == len(self.windows):
-            # The share is legal and the split still empties a side, which a rung of one or two
-            # windows does at 80/20. A classifier fitted on nothing answers every query the same
-            # and would report that answer as a measurement.
-            raise InvalidConfigurationError(
-                f"{len(self.windows)} window(s) do not divide {train_share:.0%} / "
-                f"{1 - train_share:.0%} with anything on both sides"
-            )
+        cut = chronological_cut(len(self.windows), train_share, "window")
         in_time_order = sorted(self.windows, key=_time_order_key)
         return tuple(in_time_order[:cut]), tuple(in_time_order[cut:])
 

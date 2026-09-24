@@ -3,7 +3,7 @@ mode E, from one or more committed runs.
 
 Reads what a run committed, decides every cell with the paired tests, and writes Markdown. Nothing
 is measured again, so it runs on the laptop as well as the box, against a copy of the run
-directories.
+directories and of the shortcut check `gold shortcuts` took on the box.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from bakeoff.adapters.markdown_decision_tables import render_decision_tables
 from bakeoff.adapters.markdown_verdict_tables import render_verdict_decision_tables
 from bakeoff.adapters.query_record import read_query_file
 from bakeoff.adapters.run_results_files import read_recorded_cells, read_recorded_verdict_cells
+from bakeoff.adapters.shortcut_check_file import read_shortcut_check
 from bakeoff.application.decision_tables import build_cell_reports
 from bakeoff.application.verdict_decision_tables import build_verdict_cell_reports
 from bakeoff.domain.cell_decisions import CellDecision
@@ -30,6 +31,15 @@ def register_report_commands(
 
     tables = actions.add_parser("tables", help="decide every cell of one or more reported runs")
     _add_report_arguments(tables)
+    tables.add_argument(
+        "--shortcut-check",
+        type=Path,
+        required=True,
+        help=(
+            "the file `gold shortcuts` wrote: S3 and S4 on the rungs these runs measured. Every "
+            "cell is reported with and without S4's flagged cases, so it is required"
+        ),
+    )
     tables.set_defaults(run=_tables)
 
     verdicts = actions.add_parser(
@@ -61,7 +71,10 @@ def _tables(composition: Composition, arguments: argparse.Namespace) -> int:
         cell for directory in run_directories for cell in read_recorded_cells(directory)
     ]
     reports = build_cell_reports(
-        recorded_cells, read_query_file(arguments.queries), composition.protocol
+        recorded_cells,
+        read_query_file(arguments.queries),
+        composition.protocol,
+        read_shortcut_check(arguments.shortcut_check),
     )
     markdown = render_decision_tables(
         reports,
@@ -76,7 +89,14 @@ def _tables(composition: Composition, arguments: argparse.Namespace) -> int:
             else ""
         )
         shortcut = "  shortcut-solvable" if report.is_shortcut_solvable else ""
-        print(f"{report.evidence.cell_id}  {_decision_summary(report.decision)}{power}{shortcut}")
+        leaked = (
+            f"  S4 {report.attack_only_token_stratum.flagged_case_count} of "
+            f"{report.reporting_case_count} flagged"
+        )
+        print(
+            f"{report.evidence.cell_id}  {_decision_summary(report.decision)}{power}{shortcut}"
+            f"{leaked}"
+        )
     print(f"written: {arguments.output}")
     return 0
 

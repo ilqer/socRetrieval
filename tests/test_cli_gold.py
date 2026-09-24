@@ -1,5 +1,6 @@
-"""`bakeoff gold validate | split` end to end on the fixture, and one deliberately broken query set
-per outcome. Exit 0 is a pass, 1 is a named rule violation, 2 is a refusal to run at all."""
+"""`bakeoff gold validate | split | shortcuts` end to end on the fixture, and one deliberately
+broken query set per outcome. Exit 0 is a pass, 1 is a named rule violation, 2 is a refusal to run
+at all."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from bakeoff.adapters.shortcut_check_file import read_shortcut_check
 from bakeoff.entrypoints.cli import main
 
 RUNGS = "12,24,36"
@@ -392,3 +394,61 @@ def test_corpus_verify_accepts_rungs_pinned_for_a_query_set(
     assert main(["corpus", "verify", *shared(fixture_root, store_root, queries_path)]) == 0
 
     assert "passed" in capsys.readouterr().out
+
+
+# ---- the shortcut check -------------------------------------------------------------------------
+
+
+def take_shortcut_check(fixture_root: Path, store_root: Path, queries: Path, output: Path) -> int:
+    return main(
+        ["gold", "shortcuts", *shared(fixture_root, store_root, queries), "--output", str(output)]
+    )
+
+
+def test_the_shortcut_check_is_taken_on_every_built_rung_and_written_for_the_report(
+    fixture_root: Path,
+    store_root: Path,
+    queries_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert build(fixture_root, store_root, queries_path) == 0
+    capsys.readouterr()
+    output = tmp_path / "shortcut_check.json"
+
+    assert take_shortcut_check(fixture_root, store_root, queries_path, output) == 0
+
+    assert [rung.rung_size for rung in read_shortcut_check(output).rungs] == [12, 24, 36]
+    printed = capsys.readouterr().out
+    assert "rung 36: S3 contaminated: none" in printed
+    assert "S4 POINT_LOOKUP: 3 of 5 queries hold an attack-only token" in printed
+
+
+def test_the_attackers_address_leaks_from_a_lookup_that_names_it(
+    fixture_root: Path, store_root: Path, queries_path: Path, tmp_path: Path
+) -> None:
+    """PL-0001 names 203.0.113.44 mid-sentence, and only the attack lines hold it. CH-0002 names it
+    at the end of a sentence, where the tokeniser keeps the full stop, so BM25 would not match it
+    there and neither does S4."""
+    assert build(fixture_root, store_root, queries_path) == 0
+    output = tmp_path / "shortcut_check.json"
+
+    assert take_shortcut_check(fixture_root, store_root, queries_path, output) == 0
+
+    at_largest_rung = read_shortcut_check(output).at_rung(36).leaked_terms_by_query_id
+    assert "203.0.113.44" in at_largest_rung["PL-0001"]
+    assert at_largest_rung["CH-0002"] == ()
+    assert at_largest_rung["PL-0003"] == ()
+
+
+def test_the_shortcut_check_needs_the_queries(
+    fixture_root: Path, store_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arguments = ["--corpus", "fixture", "--data-root", str(fixture_root)]
+    output = ["--output", str(tmp_path / "shortcut_check.json")]
+
+    with pytest.raises(SystemExit) as refused:
+        main(["gold", "shortcuts", *arguments, "--store-root", str(store_root), *output])
+
+    assert refused.value.code == 2
+    assert "needs --queries" in capsys.readouterr().err

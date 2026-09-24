@@ -72,7 +72,9 @@ uv run bakeoff run sweep --corpus ait_lds --data-root <dir> --queries $Q --split
     --plan config/sweeps/ait_lds_mode_r.toml --report --json > selection.json
 uv run bakeoff run sweep ... --report --selection selection.json   # report again, no reselection
 uv run bakeoff run sweep ... --report --json --resume-from <runs>/<run id>.progress.jsonl
-uv run bakeoff report tables --run-directory <runs>/<run id> --queries $Q --output tables.md
+uv run bakeoff gold shortcuts --corpus ait_lds --data-root <dir> --queries $Q --output shortcuts.json
+uv run bakeoff report tables --run-directory <runs>/<run id> --queries $Q \
+    --shortcut-check shortcuts.json --output tables.md
 ```
 
 Selection reads the tuning split and reporting reads the other, once, for the configurations
@@ -85,6 +87,12 @@ value, which the paired tests read). `report tables` decides each cell among the
 (paired bootstrap or exact McNemar, Holm within the cell), lists the controls beside them, and
 marks a cell underpowered, with its minimum detectable difference, when the class has fewer seeds
 than the protocol's floor.
+
+`gold shortcuts` takes the two shortcut checks that rank nothing (protocol 4.3) on the stored
+rungs, in seconds and on the CPU: S3, how well each normalised field alone predicts the attack
+label on the latest 20% of a rung, and S4, which queries' text holds a term that only
+attack-labelled events of the rung hold. `report tables` requires its file: it lists the
+contaminated fields per rung and reports every cell with and without the cases that leak.
 
 ## Mode E: verdicts
 

@@ -6,7 +6,8 @@ cannot supply is reported as underpowered with its minimum detectable difference
 
 Only retrieval arms compete for a cell. The controls sit beside them as what they are: C0 is the
 ceiling, so it would win every cell it entered, and a C3 shortcut that comes close to the best arm
-is a fact about the ground truth rather than a recommendation (BUILD-PLAN phase 3).
+is a fact about the ground truth rather than a recommendation (BUILD-PLAN phase 3). So are C3's
+two checks on the ground truth, S3 and S4, which every cell carries beside its arms.
 
 Every mean a cell reports is taken over seed clusters, each seed once, because that is what the
 paired tests weigh: a leader chosen on the mean over queries can trail another arm on the
@@ -24,6 +25,11 @@ from bakeoff.domain.errors import ConfigHashMismatchError, InvalidConfigurationE
 from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.run_manifest import RunManifest
+from bakeoff.domain.shortcut_check import (
+    SINGLE_FIELD_ACCURACY_PATH,
+    RungShortcutCheck,
+    SingleFieldCheck,
+)
 from bakeoff.domain.significance import (
     CellMeasurements,
     MetricScale,
@@ -46,6 +52,7 @@ _ORACLE_ARM_PREFIX = "c0_"
 _SHORTCUT_ARM_PREFIX = "c3_"
 _FLAG_RATIO_PATH_PREFIX = "shortcut_check."
 _FLAG_RATIO_PATH_SUFFIX = "_flag_ratio"
+FLAGGED_QUERIES_ARE_DELETED_PATH = "shortcut_check.flagged_queries_are_deleted"
 
 HELD_CONSTANT_MANIFEST_FIELD_NAMES = (
     "config_hash",
@@ -128,6 +135,8 @@ class CellEvidence:
     """Seed clusters of the class usable at this rung, on both sides of the split."""
     minimum_seed_count: int
     """The protocol's floor for the class, before any command line lowered it for validation."""
+    rung_shortcut_check: RungShortcutCheck
+    """S3 and S4 at this cell's rung, taken on the ground truth before any arm ran."""
 
     @property
     def cell_id(self) -> str:
@@ -152,21 +161,35 @@ class ShortcutFlagRule:
 
 @dataclass(frozen=True, slots=True)
 class ShortcutCheckSettings:
-    """The protocol's S1 and S2 flag ratios (protocol 4.3, `shortcut_check.*_flag_ratio`)."""
+    """The protocol's rules for C3 (protocol 4.3, `shortcut_check.*`): the S1 and S2 flag ratios,
+    and the S3 accuracy flag. S4 sets no threshold; its flagged cases are set aside, not judged."""
 
     rules: tuple[ShortcutFlagRule, ...]
+    single_field_accuracy_flag: float
 
     @classmethod
     def from_protocol(cls, protocol: ProtocolConstants) -> ShortcutCheckSettings:
         """Every `shortcut_check.<name>_flag_ratio` the protocol freezes, so a shortcut added to
-        the protocol and the arm registry needs no list here as well."""
+        the protocol and the arm registry needs no list here as well.
+
+        Refuses a protocol that deletes flagged queries. These tables keep them and report every
+        cell with and without them; tables with them deleted would say something else under the
+        same headings.
+        """
+        if protocol.require_flag(FLAGGED_QUERIES_ARE_DELETED_PATH):
+            raise InvalidConfigurationError(
+                f"{FLAGGED_QUERIES_ARE_DELETED_PATH} is true; these tables keep flagged queries "
+                "and report every cell with and without them, which is the only reading written "
+                "here"
+            )
         return cls(
             rules=tuple(
                 ShortcutFlagRule(protocol_path=path, flag_ratio=protocol.require_decimal(path))
                 for path in sorted(protocol.entries)
                 if path.startswith(_FLAG_RATIO_PATH_PREFIX)
                 and path.endswith(_FLAG_RATIO_PATH_SUFFIX)
-            )
+            ),
+            single_field_accuracy_flag=protocol.require_decimal(SINGLE_FIELD_ACCURACY_PATH),
         )
 
     def rule_for(self, shortcut_arm_id: str) -> ShortcutFlagRule:
@@ -213,6 +236,29 @@ class ShortcutCheck:
 
 
 @dataclass(frozen=True, slots=True)
+class AttackOnlyTokenStratum:
+    """S4 in one cell (protocol 4.3): the reporting cases whose text holds an attack-only token,
+    and every arm once they are set aside.
+
+    The flagged cases stay in the cell and in its decision; this is the "without" the protocol
+    reports beside them (`shortcut_check.flagged_queries_are_deleted`). A leader that changes here
+    is a ranking the leaked terms decided.
+    """
+
+    flagged_terms_by_query_id: Mapping[str, tuple[str, ...]]
+    """The flagged reporting cases only, each with the terms that flagged it."""
+    unflagged_mean_over_seeds_by_arm_id: Mapping[str, float]
+    """Every arm on the cases left, each seed once; empty when every case was flagged."""
+    unflagged_case_count: int
+    unflagged_seed_count: int
+    unflagged_leader_arm_id: str | None
+
+    @property
+    def flagged_case_count(self) -> int:
+        return len(self.flagged_terms_by_query_id)
+
+
+@dataclass(frozen=True, slots=True)
 class CellReport:
     evidence: CellEvidence
     decision: CellDecision
@@ -228,6 +274,8 @@ class CellReport:
     reporting_seed_count: int
     oracle_gap_by_arm_id: Mapping[str, float]
     shortcut_checks: tuple[ShortcutCheck, ...]
+    single_field_check: SingleFieldCheck
+    attack_only_token_stratum: AttackOnlyTokenStratum
 
     @property
     def is_underpowered(self) -> bool:
@@ -289,7 +337,7 @@ def report_cell(
     leader, runner_up = sorted(
         retrieval_arms, key=lambda arm: (-mean_over_seeds_by_arm_id[arm.arm_id], arm.arm_id)
     )[:2]
-    reporting_query_ids = set(leader.value_by_query_id)
+    reporting_query_ids = frozenset(leader.value_by_query_id)
     return CellReport(
         evidence=evidence,
         decision=decision,
@@ -307,6 +355,13 @@ def report_cell(
             evidence.arms, retrieval_arms, mean_over_seeds_by_arm_id
         ),
         shortcut_checks=_shortcut_checks(evidence.arms, retrieval_arms, shortcut_check_settings),
+        single_field_check=SingleFieldCheck(
+            probe=evidence.rung_shortcut_check.single_field_probe,
+            accuracy_flag=shortcut_check_settings.single_field_accuracy_flag,
+        ),
+        attack_only_token_stratum=_attack_only_token_stratum(
+            evidence, retrieval_arms, reporting_query_ids
+        ),
     )
 
 
@@ -381,4 +436,52 @@ def _shortcut_checks(
         for shortcut in sorted(
             (arm for arm in every_arm if arm.is_shortcut), key=lambda arm: arm.arm_id
         )
+    )
+
+
+def _attack_only_token_stratum(
+    evidence: CellEvidence,
+    retrieval_arms: tuple[ArmInCell, ...],
+    reporting_query_ids: frozenset[str],
+) -> AttackOnlyTokenStratum:
+    """S4's flagged cases set aside, so the cell reports with and without them (protocol 4.3)."""
+    leaked = evidence.rung_shortcut_check.leaked_terms_by_query_id
+    unread = sorted(reporting_query_ids - set(leaked))
+    if unread:
+        raise InvalidConfigurationError(
+            f"{evidence.cell_id}: the shortcut check never read {unread}, so it cannot say whether "
+            "they leak; take it again with `gold shortcuts` over the queries these runs measured"
+        )
+    flagged = {
+        query_id: leaked[query_id] for query_id in sorted(reporting_query_ids) if leaked[query_id]
+    }
+    unflagged = reporting_query_ids - set(flagged)
+    if not unflagged:
+        return AttackOnlyTokenStratum(
+            flagged_terms_by_query_id=flagged,
+            unflagged_mean_over_seeds_by_arm_id={},
+            unflagged_case_count=0,
+            unflagged_seed_count=0,
+            unflagged_leader_arm_id=None,
+        )
+    mean_by_arm_id = {
+        arm.arm_id: mean_over_seed_clusters(
+            {
+                query_id: value
+                for query_id, value in arm.value_by_query_id.items()
+                if query_id in unflagged
+            },
+            evidence.cluster_id_by_query_id,
+        )
+        for arm in evidence.arms
+    }
+    leader = min(retrieval_arms, key=lambda arm: (-mean_by_arm_id[arm.arm_id], arm.arm_id))
+    return AttackOnlyTokenStratum(
+        flagged_terms_by_query_id=flagged,
+        unflagged_mean_over_seeds_by_arm_id=mean_by_arm_id,
+        unflagged_case_count=len(unflagged),
+        unflagged_seed_count=len(
+            {evidence.cluster_id_by_query_id[query_id] for query_id in unflagged}
+        ),
+        unflagged_leader_arm_id=leader.arm_id,
     )

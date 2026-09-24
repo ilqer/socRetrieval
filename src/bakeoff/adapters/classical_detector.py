@@ -22,14 +22,17 @@ from bakeoff.application.control_registry import ControlDependencies, register_c
 from bakeoff.application.ports import Classifier, Detector
 from bakeoff.domain.errors import IndexBuildError, InvalidConfigurationError
 from bakeoff.domain.events import CorpusSlice
-from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
+from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
-from bakeoff.domain.session_features import SessionWindow, WindowedRung
-from bakeoff.domain.shortcut_check import SINGLE_FIELD_ACCURACY_PATH, contaminated_field_names
+from bakeoff.domain.session_features import (
+    SessionWindow,
+    WindowedRung,
+    chronological_train_share,
+)
+from bakeoff.domain.shortcut_check import SINGLE_FIELD_ACCURACY_PATH, SingleFieldCheck
 from bakeoff.domain.verdicts import GenerationResult, Verdict, VerdictClassification
 
 CONTROL_ID = "c1_classical"
-OPTIONS_PATH = "controls.c1_classical"
 
 
 class ClassicalDetector:
@@ -45,7 +48,7 @@ class ClassicalDetector:
         self._options = options
         self._new_classifier = dependencies.new_classifier
         self._model_version = dependencies.new_classifier(options).model_id
-        self._train_share = _train_share(protocol)
+        self._train_share = chronological_train_share(protocol)
         self._session_key_names = protocol.require_texts("chunking.session_window_key")
         self._inactivity_split = protocol.require_integer(
             "chunking.session_inactivity_split_minutes"
@@ -95,7 +98,9 @@ class ClassicalDetector:
             if (window := self._window_by_event_id.get(query.anchor.event_id)) is not None
         )
         self._classifier_by_fitted_window_ids = {}
-        self._contaminated_field_names = contaminated_field_names(events, self._protocol)
+        self._contaminated_field_names = SingleFieldCheck.of(
+            events, self._protocol
+        ).contaminated_field_names
         self._preparation_finding = self._describe_preparation(rung, earlier_side)
         self._rung = rung
 
@@ -205,21 +210,3 @@ def _abstained() -> Verdict:
         rationale="the anchor is not in this rung",
         has_abstained=True,
     )
-
-
-def _train_share(protocol: ProtocolConstants) -> float:
-    """Read off `controls.c1_classical.split` rather than written here a second time.
-
-    The protocol spells the split as `chronological_80_20`, so the number lives there and this
-    reads it. A protocol that changes the split and a control that did not would disagree
-    silently, which is the one failure a constant in two places always eventually produces.
-    """
-    options = protocol.require_mapping(OPTIONS_PATH)
-    spelled = str(options.get("split", ""))
-    parts = spelled.split("_")
-    if len(parts) != 3 or parts[0] != "chronological" or not parts[1].isdigit():
-        raise InvalidConfigurationError(
-            f"{OPTIONS_PATH}.split reads {spelled!r}; "
-            "C1 needs it spelled chronological_<train>_<test>"
-        )
-    return int(parts[1]) / 100.0

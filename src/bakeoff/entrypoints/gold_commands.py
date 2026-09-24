@@ -1,8 +1,13 @@
-"""`bakeoff gold validate | split`: the ground truth is checked, and its split is drawn once.
+"""`bakeoff gold validate | split | shortcuts`: the ground truth is checked, its split is drawn
+once, and what it gives away before any arm runs is measured.
 
 `validate` exits 0 when every rule holds and 1 when any is violated, printing each violation
 under the name of its rule, exactly as `corpus verify` does. It exits 2, through the shared
 handler, when it cannot run at all.
+
+`shortcuts` takes S3 and S4 of control C3 on the stored rungs and writes them for
+`report tables`. A contaminated field or a leaking query is a finding to report, not a violation,
+so it exits 0 whatever it finds.
 """
 
 from __future__ import annotations
@@ -14,15 +19,22 @@ from pathlib import Path
 
 from bakeoff.adapters.query_record import read_query_file
 from bakeoff.adapters.query_split_file import read_query_split, write_query_split
+from bakeoff.adapters.shortcut_check_file import write_shortcut_check
 from bakeoff.application.ground_truth_validation import (
     ClassFloor,
     GroundTruthScope,
     GroundTruthTargets,
     validate_ground_truth,
 )
+from bakeoff.application.shortcut_checks import check_ground_truth_shortcuts
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.query_split import SplitRole, draw_query_split
+from bakeoff.domain.shortcut_check import (
+    SINGLE_FIELD_ACCURACY_PATH,
+    RungShortcutCheck,
+    SingleFieldCheck,
+)
 from bakeoff.entrypoints.compose import FIXTURE_CORPUS_ID, Composition
 from bakeoff.entrypoints.corpus_commands import (
     add_rung_arguments,
@@ -36,7 +48,9 @@ from bakeoff.entrypoints.corpus_commands import (
 def register_gold_commands(
     subcommands: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
-    gold = subcommands.add_parser("gold", help="validate the ground truth and draw its split")
+    gold = subcommands.add_parser(
+        "gold", help="validate the ground truth, draw its split and measure its shortcuts"
+    )
     actions = gold.add_subparsers(dest="action", required=True)
 
     validate = actions.add_parser("validate", help="check every query against the stored rungs")
@@ -62,6 +76,20 @@ def register_gold_commands(
     split.add_argument("--queries", type=Path, required=True)
     split.add_argument("--output", type=Path, required=True, help="refused if it already exists")
     split.set_defaults(run=_split)
+
+    shortcuts = actions.add_parser(
+        "shortcuts", help="take S3 and S4 of the shortcut check on the stored rungs"
+    )
+    add_shared_arguments(shortcuts)
+    add_store_arguments(shortcuts)
+    add_rung_arguments(shortcuts)
+    shortcuts.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="the JSON file `report tables --shortcut-check` reads",
+    )
+    shortcuts.set_defaults(run=_shortcuts)
 
 
 def _validate(composition: Composition, arguments: argparse.Namespace) -> int:
@@ -98,6 +126,49 @@ def _validate(composition: Composition, arguments: argparse.Namespace) -> int:
         )
     )
     return 0
+
+
+def _shortcuts(composition: Composition, arguments: argparse.Namespace) -> int:
+    if arguments.queries is None:
+        raise InvalidConfigurationError(
+            "gold shortcuts needs --queries: S4 reads each query's text, and the queries' bedrock "
+            "names the rungs"
+        )
+    plan = plan_corpus_work(composition, arguments)
+    check = check_ground_truth_shortcuts(
+        plan.store, stored_slices(plan), plan.queries, composition.protocol
+    )
+    write_shortcut_check(arguments.output, check)
+    accuracy_flag = composition.protocol.require_decimal(SINGLE_FIELD_ACCURACY_PATH)
+    for rung in check.rungs:
+        print(_single_field_summary(rung, SingleFieldCheck(rung.single_field_probe, accuracy_flag)))
+        for query_class in QueryClass:
+            used = [
+                query.query_id
+                for query in plan.queries
+                if query.query_class is query_class
+                and query.query_id in rung.leaked_terms_by_query_id
+            ]
+            if used:
+                flagged = sum(1 for query_id in used if rung.leaked_terms_by_query_id[query_id])
+                print(
+                    f"  S4 {query_class.value}: {flagged} of {len(used)} queries hold an "
+                    "attack-only token"
+                )
+    print(f"written: {arguments.output}")
+    return 0
+
+
+def _single_field_summary(rung: RungShortcutCheck, check: SingleFieldCheck) -> str:
+    probe = check.probe
+    contaminated = ", ".join(
+        f"{field_name} {probe.accuracy_by_field_name[field_name]:.3f}"
+        for field_name in check.contaminated_field_names
+    )
+    return (
+        f"rung {rung.rung_size}: S3 contaminated: {contaminated or 'none'} "
+        f"(no field {probe.no_field_accuracy:.3f} on the latest {probe.judged_event_count} events)"
+    )
 
 
 @dataclass(frozen=True, slots=True)

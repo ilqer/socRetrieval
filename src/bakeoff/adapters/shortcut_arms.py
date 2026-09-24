@@ -7,6 +7,9 @@ tables have been written (protocol `shortcut_check.*`).
 
 Neither of these reads an attack label. A control that peeked at the labels would flag every class
 as shortcut-solvable and tell us nothing about the corpus.
+
+These are S1 and S2. S3 and S4 rank nothing, so they are checks on the ground truth rather than
+arms, and they read the labels because the labels are what they check (`domain/shortcut_check.py`).
 """
 
 from __future__ import annotations

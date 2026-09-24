@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from bakeoff.domain.errors import InvalidConfigurationError
-from bakeoff.domain.session_features import WindowedRung, message_type_of
+from bakeoff.domain.protocol import ProtocolConstants
+from bakeoff.domain.session_features import (
+    C1_SETTINGS_PATH,
+    WindowedRung,
+    chronological_train_share,
+    message_type_of,
+)
 from event_builders import make_event
 
 KEY = ("host", "user")
@@ -150,3 +158,22 @@ def test_a_held_out_window_is_never_fitted_on() -> None:
 
 def test_the_first_window_has_nothing_to_be_fitted_on() -> None:
     assert window_ids_to_fit_for(five_sessions(), "e1") == []
+
+
+def test_the_training_share_is_read_off_the_protocols_spelling_of_the_split(
+    protocol: ProtocolConstants,
+) -> None:
+    """C1 fits on it and S3 judges fields on it, so it is written once, in the protocol."""
+    assert chronological_train_share(protocol) == 0.8
+
+
+def test_a_split_that_is_not_chronological_is_refused(protocol: ProtocolConstants) -> None:
+    entry = protocol.require_entry(C1_SETTINGS_PATH)
+    settings = dict(protocol.require_mapping(C1_SETTINGS_PATH)) | {"split": "random_80_20"}
+    shuffled = replace(
+        protocol,
+        entries=dict(protocol.entries) | {C1_SETTINGS_PATH: replace(entry, value=settings)},
+    )
+
+    with pytest.raises(InvalidConfigurationError, match="chronological_<train>_<test>"):
+        chronological_train_share(shuffled)

@@ -4,24 +4,34 @@ A reader who stops after the decision table should still see which cells cannot 
 the underpowered and shortcut marks sit on the decision table itself, not only in the cell tables.
 The mode-E tables (`markdown_verdict_tables`) lay out their decision table, state a decision and
 print an MDD with the public functions here, so the two read alike.
+
+The shortcut checks on the ground truth, S3 and S4, follow it once for every rung, and each cell
+repeats its own: S4's flagged cases are kept in every table, with each arm beside them without.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 
 from bakeoff.domain.cell_decisions import ArmComparison, CellDecision, TieBreak
 from bakeoff.domain.decision_tables import (
+    FLAGGED_QUERIES_ARE_DELETED_PATH,
     SHORTCUT_CHECK_METRIC_NAME,
     ArmInCell,
+    AttackOnlyTokenStratum,
     CellReport,
     ShortcutCheck,
 )
 from bakeoff.domain.queries import QueryClass
+from bakeoff.domain.session_features import C1_SETTINGS_PATH
+from bakeoff.domain.shortcut_check import SINGLE_FIELD_ACCURACY_PATH, SingleFieldCheck
 from bakeoff.domain.significance import SignificanceSettings
 
 UNDERPOWERED_MARK = "†"
 SHORTCUT_MARK = "‡"
+LISTED_TERM_COUNT = 8
+"""How many of a cell's leaked terms its section names, commonest first; the rest are counted."""
 
 
 def render_decision_tables(
@@ -47,6 +57,7 @@ def render_decision_tables(
         "over queries, as the results table holds it, is shown beside it.",
         "",
         *_decision_table(reports),
+        *_ground_truth_checks(reports),
     ]
     for report in reports:
         lines += ["", *_cell_section(report, settings)]
@@ -119,6 +130,88 @@ def _decision_table(reports: Sequence[CellReport]) -> list[str]:
     ]
 
 
+def _ground_truth_checks(reports: Sequence[CellReport]) -> list[str]:
+    """S3 and S4 for every rung at once, taken on the ground truth rather than by any run."""
+    if not reports:
+        return []
+    single_field = reports[0].single_field_check
+    train_share = single_field.probe.train_share
+    lines = [
+        "",
+        "## Shortcut checks on the ground truth",
+        "",
+        "**S3, single-field classifier (protocol 4.3).** Each normalised field alone predicts "
+        "whether an event is an attack: every value answers the label it carried most often in "
+        f"the earliest {train_share:.0%} of the rung's events (the split of "
+        f"`{C1_SETTINGS_PATH}`), and a value never seen there answers the commoner label, as the "
+        "no-field row does for every event. Accuracy is over the latest "
+        f"{1 - train_share:.0%}. **Bold**: contaminated, above `{SINGLE_FIELD_ACCURACY_PATH}` = "
+        f"{single_field.accuracy_flag:g} and above the no-field row.",
+        "",
+        "**S4, attack-only tokens (protocol 4.3).** A reporting case is flagged when its text "
+        "holds a term that an attack-labelled event of the rung holds and no benign event does, "
+        "with events rendered and cut as the protocol renders and tokenises them for the lexical "
+        f"arms. Flagged cases stay in every table (`{FLAGGED_QUERIES_ARE_DELETED_PATH}`); each "
+        "cell section names the terms and gives every arm without them.",
+    ]
+    corpus_ids = sorted({report.evidence.corpus_id for report in reports})
+    for corpus_id in corpus_ids:
+        of_corpus = [report for report in reports if report.evidence.corpus_id == corpus_id]
+        lines += [""] + ([f"### {corpus_id}", ""] if len(corpus_ids) > 1 else [])
+        lines += [*_single_field_table(of_corpus), "", *_attack_only_token_table(of_corpus)]
+    return lines
+
+
+def _single_field_table(reports: Sequence[CellReport]) -> list[str]:
+    check_by_rung = {report.evidence.rung_size: report.single_field_check for report in reports}
+    rung_sizes = sorted(check_by_rung)
+    field_names = tuple(check_by_rung[rung_sizes[0]].probe.accuracy_by_field_name)
+    lines = [
+        "| S3 field | " + " | ".join(f"{rung:,}" for rung in rung_sizes) + " |",
+        "|---|" + "---|" * len(rung_sizes),
+        "| no field | "
+        + " | ".join(f"{check_by_rung[rung].probe.no_field_accuracy:.3f}" for rung in rung_sizes)
+        + " |",
+    ]
+    for field_name in field_names:
+        cells = [_field_accuracy(check_by_rung[rung], field_name) for rung in rung_sizes]
+        lines.append(f"| {field_name} | " + " | ".join(cells) + " |")
+    return lines
+
+
+def _field_accuracy(check: SingleFieldCheck, field_name: str) -> str:
+    accuracy = check.probe.accuracy_by_field_name.get(field_name)
+    if accuracy is None:
+        return "not probed"
+    printed = f"{accuracy:.3f}"
+    return f"**{printed}**" if field_name in check.contaminated_field_names else printed
+
+
+def _attack_only_token_table(reports: Sequence[CellReport]) -> list[str]:
+    rung_sizes = sorted({report.evidence.rung_size for report in reports})
+    lines = [
+        "| S4 flagged reporting cases | " + " | ".join(f"{rung:,}" for rung in rung_sizes) + " |",
+        "|---|" + "---|" * len(rung_sizes),
+    ]
+    for query_class in QueryClass:
+        by_rung = {
+            report.evidence.rung_size: report
+            for report in reports
+            if report.evidence.query_class is query_class
+        }
+        if not by_rung:
+            continue
+        cells = [
+            f"{by_rung[rung].attack_only_token_stratum.flagged_case_count} of "
+            f"{by_rung[rung].reporting_case_count}"
+            if rung in by_rung
+            else "not measured"
+            for rung in rung_sizes
+        ]
+        lines.append(f"| {query_class.value} | " + " | ".join(cells) + " |")
+    return lines
+
+
 def _decision_cell(report: CellReport) -> str:
     marks = (UNDERPOWERED_MARK if report.is_underpowered else "") + (
         SHORTCUT_MARK if report.is_shortcut_solvable else ""
@@ -158,10 +251,14 @@ def _cell_section(report: CellReport, settings: SignificanceSettings) -> list[st
             lines += ["", _shortcut_solvable_statement(check)]
     lines += [
         "",
-        f"| Arm | {metric} (per seed) | {metric} (per query) | "
+        _single_field_statement(report.single_field_check),
+        "",
+        _attack_only_token_statement(report),
+        "",
+        f"| Arm | {metric} (per seed) | {metric} (per query) | {metric} without S4 (per seed) | "
         f"Δ vs leader [{_confidence_level(settings)} CI] | Oracle gap | p95 latency (ms) | "
         "Build (s) |",
-        "|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|",
     ]
     arms = sorted(
         evidence.arms,
@@ -224,6 +321,49 @@ def _shortcut_solvable_statement(check: ShortcutCheck) -> str:
     )
 
 
+def _single_field_statement(check: SingleFieldCheck) -> str:
+    contaminated = check.contaminated_field_names
+    if not contaminated:
+        return "S3: no field is contaminated at this rung."
+    accuracies = ", ".join(
+        f"{field_name} {check.probe.accuracy_by_field_name[field_name]:.3f}"
+        for field_name in contaminated
+    )
+    return (
+        f"S3: contaminated at this rung: {accuracies}, against "
+        f"{check.probe.no_field_accuracy:.3f} with no field "
+        f"(`{SINGLE_FIELD_ACCURACY_PATH}` = {check.accuracy_flag:g})."
+    )
+
+
+def _attack_only_token_statement(report: CellReport) -> str:
+    stratum = report.attack_only_token_stratum
+    if not stratum.flagged_case_count:
+        return "S4: no reporting case holds an attack-only token."
+    flagged = (
+        f"S4: {stratum.flagged_case_count} of {report.reporting_case_count} reporting cases hold "
+        f"an attack-only token ({_leaked_term_counts(stratum)})."
+    )
+    if stratum.unflagged_leader_arm_id is None:
+        return f"{flagged} None is left to report without them."
+    return (
+        f"{flagged} Without them: {stratum.unflagged_case_count} cases from "
+        f"{stratum.unflagged_seed_count} seeds, led by {stratum.unflagged_leader_arm_id}."
+    )
+
+
+def _leaked_term_counts(stratum: AttackOnlyTokenStratum) -> str:
+    """Each term with the number of flagged cases holding it, so `and` in sixty cases reads
+    differently from an attacker's address in two."""
+    counts = Counter(term for terms in stratum.flagged_terms_by_query_id.values() for term in terms)
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    listed = ", ".join(f"`{term}` in {count}" for term, count in ranked[:LISTED_TERM_COUNT])
+    unlisted = len(ranked) - LISTED_TERM_COUNT
+    if unlisted <= 0:
+        return listed
+    return f"{listed}, and {unlisted} more {'term' if unlisted == 1 else 'terms'}"
+
+
 def _confidence_level(settings: SignificanceSettings) -> str:
     """The interval's level from the protocol's alpha: 0.05 prints 95%, 0.025 prints 97.5%."""
     return f"{(1.0 - settings.alpha) * 100:g}%"
@@ -240,9 +380,11 @@ def _arm_row(report: CellReport, arm: ArmInCell) -> str:
             _comparison(report.decision.comparisons, arm.arm_id, report.leader_arm_id)
         )
     gap = report.oracle_gap_by_arm_id.get(arm.arm_id)
+    without = report.attack_only_token_stratum.unflagged_mean_over_seeds_by_arm_id.get(arm.arm_id)
     return (
         f"| {name} | {report.mean_over_seeds_by_arm_id[arm.arm_id]:.3f} | "
-        f"{arm.primary_metric_mean_over_queries:.3f} | {against_leader} | "
+        f"{arm.primary_metric_mean_over_queries:.3f} | "
+        f"{'—' if without is None else f'{without:.3f}'} | {against_leader} | "
         f"{'—' if gap is None else f'{gap:.3f}'} | {arm.p95_latency_ms:,.0f} | "
         f"{arm.index_build_seconds:,.0f} |"
     )
