@@ -27,6 +27,7 @@ from bakeoff.domain.retrieval import (
     ScoredDocument,
 )
 from bakeoff.domain.run_configuration import RunConfiguration
+from bakeoff.domain.sweep_plan import MeasuredConfiguration
 from bakeoff.domain.verdict_scoring import AnsweredCase
 from bakeoff.domain.verdicts import GenerationResult, TokenPrices
 
@@ -227,3 +228,13 @@ class ResultSink(Protocol):
     ) -> None: ...
 
     def commit(self) -> None: ...
+
+
+class SweepProgress(Protocol):
+    """Each measurement the moment it exists. Durable in production, in-memory in tests.
+
+    Not the results table, which commits whole or not at all: this is what a sweep that dies after
+    hours keeps, every configuration it finished, in the order it finished them.
+    """
+
+    def record_measured(self, measurement: MeasuredConfiguration) -> None: ...

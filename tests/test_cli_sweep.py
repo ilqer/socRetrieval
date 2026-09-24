@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from bakeoff.adapters.sweep_progress_file import PROGRESS_SUFFIX
 from bakeoff.application.arm_registry import ArmDependencies, register_arm
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.protocol import ProtocolValue
@@ -42,6 +43,8 @@ class RecencyArm:
         return ARM_ID
 
     def index(self, corpus_slice: CorpusSlice) -> IndexStatistics:
+        if self._window_size < 0:
+            raise RuntimeError("a negative window stands in for an arm that crashes mid-sweep")
         self._events = tuple(self._store.read(corpus_slice))
         return IndexStatistics(document_count=len(self._events), build_seconds=0.0, size_bytes=1)
 
@@ -151,7 +154,12 @@ def _sweep(prepared: Mapping[str, Path], plan_path: Path, *extra: str) -> list[s
     ]
 
 
-def test_selecting_reports_one_configuration_per_arm_and_writes_nothing(
+def _progress_lines(runs_root: Path) -> list[dict[str, object]]:
+    (trail,) = runs_root.glob(f"*{PROGRESS_SUFFIX}")
+    return [json.loads(line) for line in trail.read_text(encoding="utf-8").splitlines()]
+
+
+def test_selecting_reports_one_configuration_per_arm_and_writes_no_results_table(
     prepared: Mapping[str, Path], plan_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(_sweep(prepared, plan_path, "--json")) == 0
@@ -162,7 +170,45 @@ def test_selecting_reports_one_configuration_per_arm_and_writes_nothing(
     assert selected["selected"][0]["arm_id"] == ARM_ID
     assert selected["selected"][0]["swept_configuration_count"] == 2
     assert selected["selected"][0]["selection_metric"] == "mrr"
-    assert list(prepared["runs_root"].iterdir()) == []
+    assert [path for path in prepared["runs_root"].iterdir() if path.is_dir()] == []
+
+
+def test_every_configuration_measured_is_in_the_trail_and_narrated_on_stderr(
+    prepared: Mapping[str, Path], plan_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(_sweep(prepared, plan_path, "--report", "--json")) == 0
+
+    captured = capsys.readouterr()
+    json.loads(captured.out)  # stdout stays the selection alone, which the pipeline parses
+    lines = _progress_lines(prepared["runs_root"])
+    assert [(line["split_role"], line["measured_count"]) for line in lines] == [
+        ("tuning", 1),
+        ("tuning", 2),
+        ("reporting", 1),
+    ]
+    assert [line["arm_options"] for line in lines[:2]] == [{"window_size": 2}, {"window_size": 10}]
+    assert "tuning 2/2  fixture/POINT_LOOKUP/36" in captured.err
+    assert "reporting 1/1" in captured.err
+
+
+def test_a_sweep_that_crashes_keeps_every_configuration_it_finished_on_disk(
+    prepared: Mapping[str, Path], tmp_path: Path
+) -> None:
+    crashing = tmp_path / "crashing.toml"
+    crashing.write_text(
+        "corpus_id = 'fixture'\nrung_sizes = [36]\nquery_classes = ['POINT_LOOKUP']\n\n"
+        f"[[arms]]\narm_id = '{ARM_ID}'\n"
+        "options = [{ window_size = 2 }, { window_size = 10 }, { window_size = -1 }]\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeError, match="crashes mid-sweep"):
+        main(_sweep(prepared, crashing, "--report"))
+
+    lines = _progress_lines(prepared["runs_root"])
+    assert [line["arm_options"] for line in lines] == [{"window_size": 2}, {"window_size": 10}]
+    assert {(line["measured_count"], line["planned_count"]) for line in lines} == {(1, 3), (2, 3)}
+    assert [path for path in prepared["runs_root"].iterdir() if path.is_dir()] == []
 
 
 def test_reporting_writes_one_table_for_the_cell_and_a_manifest_that_says_what_was_swept(
@@ -171,7 +217,7 @@ def test_reporting_writes_one_table_for_the_cell_and_a_manifest_that_says_what_w
     assert main(_sweep(prepared, plan_path, "--report", "--json")) == 0
     capsys.readouterr()
 
-    run = next(iter(prepared["runs_root"].iterdir()))
+    (run,) = (path for path in prepared["runs_root"].iterdir() if path.is_dir())
     manifest = json.loads((run / "manifest.json").read_text())
     assert manifest["swept_configuration_count_by_arm_id"] == {ARM_ID: 2}
     assert [path.name for path in (run / "retrieval").iterdir()] == [

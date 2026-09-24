@@ -4,12 +4,17 @@ Two steps at the command line because they are two steps in the protocol. `selec
 tuning split and prints what it chose; `--report` reads the reporting split, and only for the
 configurations selection already closed on. Running the second without the first is not possible,
 which is the point: the reporting split is touched once, by the winner, after selection is closed.
+
+Every configuration measured, on either split, is written to `<run_id>.progress.jsonl` beside the
+run and narrated on stderr as it finishes, so a sweep that dies keeps what it measured. Stdout
+stays the selection alone, which `--json` callers parse.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from bakeoff import __version__
@@ -17,6 +22,7 @@ from bakeoff.adapters.environment import resolve_data_root
 from bakeoff.adapters.parquet_result_sink import ParquetResultSink
 from bakeoff.adapters.query_split_file import read_query_split
 from bakeoff.adapters.sweep_plan_file import read_sweep_plan
+from bakeoff.adapters.sweep_progress_file import SweepProgressFile
 from bakeoff.application.retrieval_sweep import RetrievalSweep, SweepDependencies
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.retrieval_scoring import RankedListScorer
@@ -71,12 +77,16 @@ def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
             "run sweep needs --queries; a sweep with no ground truth measures nothing"
         )
 
-    sink = _result_sink(composition, arguments, plan)
+    manifest = _run_manifest(composition, plan)
+    runs_root = _runs_root(arguments)
+    progress = SweepProgressFile(runs_root, manifest.run_id, composition.clock, sys.stderr)
+    print(f"progress trail: {progress.path}", file=sys.stderr, flush=True)
     sweep = RetrievalSweep(
         SweepDependencies(
             arms=arm_dependencies(composition, corpus.store),
             scorer=RankedListScorer(),
-            sink=sink,
+            sink=ParquetResultSink(runs_root, manifest),
+            progress=progress,
             split=read_query_split(arguments.split),
             queries=corpus.queries,
             slice_by_rung_size={
@@ -93,27 +103,27 @@ def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
     return 0
 
 
-def _result_sink(
-    composition: Composition, arguments: argparse.Namespace, plan: SweepPlan
-) -> ParquetResultSink:
-    data_root = resolve_data_root(arguments.data_root)
-    runs_root = arguments.runs_root or data_root / RUNS_DIRECTORY_NAME
+def _runs_root(arguments: argparse.Namespace) -> Path:
+    runs_root: Path = arguments.runs_root or (
+        resolve_data_root(arguments.data_root) / RUNS_DIRECTORY_NAME
+    )
     runs_root.mkdir(exist_ok=True)
+    return runs_root
+
+
+def _run_manifest(composition: Composition, plan: SweepPlan) -> RunManifest:
     started_at_utc = composition.clock.now_utc()
     reference = composition.reference_run
-    return ParquetResultSink(
-        runs_root,
-        RunManifest(
-            run_id=started_at_utc.strftime("run-%Y%m%dT%H%M%SZ"),
-            config_hash=reference.config_hash,
-            protocol_version=composition.protocol.version,
-            corpus_manifest_hash=reference.corpus_manifest_hash,
-            code_revision=__version__,
-            lockfile_hash=reference.lockfile_hash,
-            hardware_profile=reference.hardware_profile,
-            started_at_utc=started_at_utc,
-            swept_configuration_count_by_arm_id=plan.swept_configuration_count_by_arm_id,
-        ),
+    return RunManifest(
+        run_id=started_at_utc.strftime("run-%Y%m%dT%H%M%SZ"),
+        config_hash=reference.config_hash,
+        protocol_version=composition.protocol.version,
+        corpus_manifest_hash=reference.corpus_manifest_hash,
+        code_revision=__version__,
+        lockfile_hash=reference.lockfile_hash,
+        hardware_profile=reference.hardware_profile,
+        started_at_utc=started_at_utc,
+        swept_configuration_count_by_arm_id=plan.swept_configuration_count_by_arm_id,
     )
 
 

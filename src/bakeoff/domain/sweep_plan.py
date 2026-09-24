@@ -17,8 +17,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.metrics import RetrievalMetrics
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import QueryClass
+from bakeoff.domain.query_split import SplitRole
+from bakeoff.domain.run_configuration import RunConfiguration
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,3 +131,22 @@ class ClosedSelection:
         return any(
             configuration.cell == (arm_id, rung_size, query_class) for configuration in self.chosen
         )
+
+
+@dataclass(frozen=True, slots=True)
+class MeasuredConfiguration:
+    """One configuration's numbers the moment they exist, and how far its split has got.
+
+    What a sweep that dies keeps. The results table commits whole or not at all, so everything a
+    crash interrupts survives only as a trail of these, in the order they were measured.
+    """
+
+    split_role: SplitRole
+    run_configuration: RunConfiguration
+    metrics: RetrievalMetrics
+    selection_metric: str
+    measurement_seconds: float
+    measured_count: int
+    """This one included, counted from the start of its split."""
+    planned_count: int
+    """Every measurement its split will take, so the trail says how far there is still to go."""

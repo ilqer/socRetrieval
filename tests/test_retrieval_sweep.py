@@ -15,6 +15,7 @@ import pytest
 
 from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
 from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
+from bakeoff.adapters.in_memory_sweep_progress import InMemorySweepProgress
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, register_arm
@@ -58,6 +59,7 @@ class RotatingArm:
         self._store = dependencies.event_store
         offset = options.get("offset", 0)
         self._offset = offset if isinstance(offset, int) else 0
+        self._fails_while_indexing = options.get("fails_while_indexing") is True
         self._events: tuple[NormalizedEvent, ...] = ()
         self.queries_seen: list[str] = []
 
@@ -66,6 +68,8 @@ class RotatingArm:
         return ARM_ID
 
     def index(self, corpus_slice: CorpusSlice) -> IndexStatistics:
+        if self._fails_while_indexing:
+            raise RuntimeError("the arm fell over while indexing")
         self._events = tuple(self._store.read(corpus_slice))
         return IndexStatistics(document_count=len(self._events), build_seconds=0.0, size_bytes=1)
 
@@ -146,7 +150,10 @@ def split_of(*tuning_query_ids: str) -> QuerySplit:
 
 
 def dependencies_of(
-    composition: Composition, split: QuerySplit, sink: InMemoryResultSink
+    composition: Composition,
+    split: QuerySplit,
+    sink: InMemoryResultSink,
+    progress: InMemorySweepProgress | None = None,
 ) -> SweepDependencies:
     corpus_slice = CorpusSlice(
         corpus_id=CORPUS_ID,
@@ -173,6 +180,7 @@ def dependencies_of(
         ),
         scorer=RankedListScorer(),
         sink=sink,
+        progress=InMemorySweepProgress() if progress is None else progress,
         split=split,
         queries=queries_of(),
         slice_by_rung_size={RUNG_SIZE: corpus_slice},
@@ -181,16 +189,15 @@ def dependencies_of(
 
 
 def plan_of(*offsets: int) -> SweepPlan:
+    return plan_trying(*({"offset": offset} for offset in offsets))
+
+
+def plan_trying(*options: Mapping[str, ProtocolValue]) -> SweepPlan:
     return SweepPlan(
         corpus_id=CORPUS_ID,
         rung_sizes=(RUNG_SIZE,),
         query_classes=(QueryClass.POINT_LOOKUP,),
-        arms=(
-            ArmSweep(
-                arm_id=ARM_ID,
-                options_to_try=tuple({"offset": offset} for offset in offsets),
-            ),
-        ),
+        arms=(ArmSweep(arm_id=ARM_ID, options_to_try=options),),
     )
 
 
@@ -293,6 +300,71 @@ def test_a_cell_whose_every_query_is_authored_above_its_rung_says_so(
 
     with pytest.raises(InvalidConfigurationError, match="minimum rung"):
         sweep.select(plan_of(0))
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_every_configuration_tried_reaches_the_progress_trail_in_the_order_it_was_measured(
+    composition: Composition,
+) -> None:
+    progress = InMemorySweepProgress()
+    sweep = RetrievalSweep(
+        dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink(), progress)
+    )
+
+    sweep.select(plan_of(0, 2))
+
+    assert [measured.run_configuration.arm_options for measured in progress.measured] == [
+        {"offset": 0},
+        {"offset": 2},
+    ]
+    assert [
+        (measured.measured_count, measured.planned_count) for measured in progress.measured
+    ] == [
+        (1, 2),
+        (2, 2),
+    ]
+    assert {measured.split_role for measured in progress.measured} == {SplitRole.TUNING}
+    assert progress.measured[1].selection_metric == "mrr"
+    assert all(measured.measurement_seconds >= 0 for measured in progress.measured)
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_reporting_adds_one_measurement_per_arm_per_cell_on_the_reporting_split(
+    composition: Composition,
+) -> None:
+    progress = InMemorySweepProgress()
+    sweep = RetrievalSweep(
+        dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink(), progress)
+    )
+    plan = plan_of(0, 2)
+
+    sweep.report(plan, sweep.select(plan))
+
+    reported = [
+        measured for measured in progress.measured if measured.split_role is SplitRole.REPORTING
+    ]
+    assert [(measured.measured_count, measured.planned_count) for measured in reported] == [(1, 1)]
+    assert reported[0].run_configuration.arm_options == {"offset": 2}
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_sweep_that_dies_midway_has_already_handed_over_everything_it_measured(
+    composition: Composition,
+) -> None:
+    # The results table stays all-or-nothing; the trail is what survives the crash.
+    progress = InMemorySweepProgress()
+    sink = InMemoryResultSink()
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), sink, progress))
+    plan = plan_trying({"offset": 2}, {"offset": 0, "fails_while_indexing": True})
+
+    with pytest.raises(RuntimeError, match="indexing"):
+        sweep.select(plan)
+
+    assert [measured.run_configuration.arm_options for measured in progress.measured] == [
+        {"offset": 2}
+    ]
+    assert progress.measured[0].planned_count == 2
+    assert sink.table_names == ()
 
 
 @pytest.mark.usefixtures("arms_built")
