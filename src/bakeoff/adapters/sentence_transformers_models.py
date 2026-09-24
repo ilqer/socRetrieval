@@ -31,7 +31,9 @@ ENCODE_BATCH_PADDED_TOKENS: Final = 32_768
 
 The library's default is 32 documents per batch whatever their length. On the 16 GB card that
 asked for ~28 GiB on the 1k rung's session windows and died; four 8k-token documents peak at
-5.3 GiB and one 32k-token document at 5.2 GiB, so this budget leaves room on the card."""
+5.3 GiB and one 32k-token document at 5.2 GiB, so this budget leaves room on the card. A run that
+shares the card with a served generator (mode E) passes a smaller budget: at 8,192 padded tokens
+batches of events or 25-line windows peak at 2.2 GiB instead of 5.3 GiB, and run no slower."""
 
 PIECE_MARGIN_TOKENS: Final = 8
 """Headroom under the window when cutting pieces. A piece is cut as token ids and decoded back to
@@ -45,10 +47,19 @@ class SentenceTransformerEmbeddingModel:
     that wants the rest cuts it first with `pieces_within_window` (`dense.long_document_handling`).
     """
 
-    def __init__(self, model_id: str, dimensions: int, clock: Clock) -> None:
+    def __init__(
+        self,
+        model_id: str,
+        dimensions: int,
+        clock: Clock,
+        encode_batch_padded_tokens: int = ENCODE_BATCH_PADDED_TOKENS,
+    ) -> None:
+        if encode_batch_padded_tokens < 1:
+            raise InvalidConfigurationError("an encode batch holds at least one padded token")
         self._model_id = model_id
         self._dimensions = dimensions
         self._clock = clock
+        self._encode_batch_padded_tokens = encode_batch_padded_tokens
         self._model: Any | None = None
 
     @property
@@ -72,7 +83,9 @@ class SentenceTransformerEmbeddingModel:
                 list(texts), truncation=True, max_length=model.max_seq_length
             )["input_ids"]
         ]
-        for positions in batches_within_token_budget(token_counts, ENCODE_BATCH_PADDED_TOKENS):
+        for positions in batches_within_token_budget(
+            token_counts, self._encode_batch_padded_tokens
+        ):
             encoded = model.encode(
                 [texts[position] for position in positions],
                 batch_size=len(positions),

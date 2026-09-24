@@ -6,7 +6,19 @@ the card out of memory. These run without torch: the batching is arithmetic on t
 
 from __future__ import annotations
 
-from bakeoff.adapters.sentence_transformers_models import batches_within_token_budget
+import pytest
+
+from bakeoff.adapters.sentence_transformers_models import (
+    ENCODE_BATCH_PADDED_TOKENS,
+    SentenceTransformerEmbeddingModel,
+    batches_within_token_budget,
+)
+from bakeoff.adapters.system_clock import SystemClock
+from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.entrypoints.compose import (
+    ENCODE_BATCH_PADDED_TOKENS_VARIABLE,
+    encode_batch_padded_tokens,
+)
 
 
 def padded_size(batch: list[int], token_counts: list[int]) -> int:
@@ -47,3 +59,36 @@ def test_short_documents_share_a_batch() -> None:
 
 def test_nothing_to_embed_is_no_batches() -> None:
     assert batches_within_token_budget([], 32_768) == []
+
+
+def test_the_budget_is_the_default_when_the_environment_names_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(ENCODE_BATCH_PADDED_TOKENS_VARIABLE, raising=False)
+
+    assert encode_batch_padded_tokens() == ENCODE_BATCH_PADDED_TOKENS
+
+
+def test_the_environment_lowers_the_budget_for_a_shared_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(ENCODE_BATCH_PADDED_TOKENS_VARIABLE, "8192")
+
+    assert encode_batch_padded_tokens() == 8192
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "8k", "1.5"])
+def test_a_budget_that_is_not_a_positive_whole_number_is_refused(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv(ENCODE_BATCH_PADDED_TOKENS_VARIABLE, value)
+
+    with pytest.raises(InvalidConfigurationError, match=ENCODE_BATCH_PADDED_TOKENS_VARIABLE):
+        encode_batch_padded_tokens()
+
+
+def test_the_embedding_model_refuses_an_empty_budget() -> None:
+    with pytest.raises(InvalidConfigurationError):
+        SentenceTransformerEmbeddingModel(
+            model_id="any", dimensions=4, clock=SystemClock(), encode_batch_padded_tokens=0
+        )
