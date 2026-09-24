@@ -12,12 +12,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
 
+from bakeoff.adapters.agent_bm25_arm import build_agent_bm25_arm
 from bakeoff.adapters.sweep_progress_file import PROGRESS_SUFFIX
 from bakeoff.application.arm_registry import ArmDependencies, ArmFactory, register_arm
 from bakeoff.domain.errors import GeneratorUnavailableError
@@ -29,11 +30,14 @@ from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult, Retrieved
 from bakeoff.domain.verdicts import GenerationResult
 from bakeoff.entrypoints import verdict_commands
 from bakeoff.entrypoints.cli import main
+from bakeoff.entrypoints.compose import arm_dependencies
+from fake_agent_model import COST_PER_CALL, FakeAgentModel
 from fake_generator import FakeGenerator
 from fake_token_counter import FakeTokenCounter
 
 ARM_ID = "a1_everything"
 WITHOUT_RANKED_LIST = "a0_long_context"
+AGENT_ARM_ID = "a6_agent_bm25"
 TABLE = "fixture__POINT_LOOKUP__36.parquet"
 ABSTAIN = json.dumps(
     {
@@ -352,6 +356,50 @@ def test_a_mode_e_plan_reads_no_selection_so_its_plan_is_not_compared(
     )
 
     assert main(prepared.served("--selection", str(prepared.selection), plan=plan)) == 0
+
+
+def test_a_served_run_writes_each_agent_loop_beside_the_verdicts_and_counts_its_calls(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A6 itself, on the fixture rung, with its model scripted: it finishes at once, naming
+    nothing, so each case's loop is the forced search and one call to the model."""
+    register_arm(AGENT_ARM_ID)(build_agent_bm25_arm)
+    monkeypatch.setattr(
+        verdict_commands,
+        "arm_dependencies",
+        lambda composition, store: replace(
+            arm_dependencies(composition, store),
+            new_agent_model=FakeAgentModel(),
+            new_token_counter=FakeTokenCounter,
+        ),
+    )
+    served_by(monkeypatch, LeavingGenerator())
+    plan = prepared.plan_file(
+        "agent.toml",
+        "corpus_id = 'fixture'\nrung_sizes = [36]\nquery_classes = ['POINT_LOOKUP']\n\n"
+        f"[[arms]]\narm_id = '{AGENT_ARM_ID}'\noptions = [{{ agent_model = 'fake-agent', "
+        "agent_prompt = 'agent-prompt-v1', context_window_tokens = 32768, "
+        "generator_model = 'fake' }]\n",
+    )
+
+    assert main(prepared.served(plan=plan)) == 0
+
+    (run,) = committed_runs(prepared.runs_root)
+    per_case = pq.read_table(run / "verdict_per_case" / TABLE).to_pylist()
+    transcript = run / "agent_transcripts" / f"fixture__POINT_LOOKUP__36__{AGENT_ARM_ID}.jsonl"
+    lines = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
+    assert [line["query_id"] for line in lines] == [row["query_id"] for row in per_case]
+    assert {line["stopped_because"] for line in lines} == {"finished"}
+    assert {(line["calls"][0]["cost"], line["calls"][1]["tool"]) for line in lines} == {
+        (None, "finish")
+    }
+    # The fake generator writes 10 tokens in 1 ms a reply; the loop's one call is added to both.
+    assert {row["output_token_count"] for row in per_case} == {
+        10 + COST_PER_CALL.output_token_count
+    }
+    assert [row["gpu_seconds"] for row in per_case] == pytest.approx(
+        [0.001 + COST_PER_CALL.gpu_seconds] * len(per_case)
+    )
 
 
 def test_an_unpinned_selection_is_read_only_when_that_is_asked_for(

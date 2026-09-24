@@ -12,6 +12,7 @@ import pytest
 
 from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
 from bakeoff.adapters.parquet_result_sink import (
+    AGENT_TRANSCRIPT_DIRECTORY,
     MANIFEST_NAME,
     PER_QUERY_DIRECTORY,
     RETRIEVAL_DIRECTORY,
@@ -19,6 +20,7 @@ from bakeoff.adapters.parquet_result_sink import (
     VERDICT_PER_CASE_DIRECTORY,
     ParquetResultSink,
 )
+from bakeoff.domain.agents import AgentLoopLog, LoggedCall, LoopStop, ModelCost, ToolCall
 from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWrittenError
 from bakeoff.domain.metrics import (
     CaseOutcome,
@@ -495,3 +497,79 @@ def test_the_in_memory_sink_holds_case_outcomes_until_the_commit() -> None:
         ("n1", None),
     ]
     assert sink.query_outcome_rows_of("fixture__POINT_LOOKUP__1000") == ()
+
+
+A5_RUN = run_configuration("a5_text_to_query")
+A5_TRANSCRIPT = "fixture__POINT_LOOKUP__1000__a5_text_to_query.jsonl"
+
+
+def agent_loop_log_of(query_id: str) -> AgentLoopLog:
+    """A statement that failed, then a finish that handed over e1."""
+    return AgentLoopLog(
+        query_id=query_id,
+        question=f"question {query_id}",
+        calls=(
+            LoggedCall(
+                ToolCall("run_sql", {"sql": "SELECT event_id FROM nowhere"}),
+                "The query failed: Catalog Error: Table with name nowhere does not exist!",
+                ModelCost(input_token_count=1800, output_token_count=40, gpu_seconds=1.5),
+            ),
+            LoggedCall(
+                ToolCall("finish", {"sql": "SELECT event_id FROM events LIMIT 1"}),
+                "Row count: 1. The first 1:\nevent_id=e1",
+                ModelCost(input_token_count=1900, output_token_count=30, gpu_seconds=1.25),
+            ),
+        ),
+        stopped_because=LoopStop.FINISHED,
+        handed_over_event_ids=("e1",),
+        refused_event_ids=(),
+    )
+
+
+def test_each_agent_loop_is_written_as_one_json_line_beside_the_verdicts_on_commit(
+    tmp_path: Path,
+) -> None:
+    sink = ParquetResultSink(tmp_path, MANIFEST)
+    sink.record_verdict(A5_RUN, verdict_metrics_of())
+    sink.record_agent_loop_logs(A5_RUN, [agent_loop_log_of("q1"), agent_loop_log_of("n1")])
+    assert not (tmp_path / "run-0001").exists()
+
+    sink.commit()
+
+    run = tmp_path / "run-0001"
+    written = run / AGENT_TRANSCRIPT_DIRECTORY / A5_TRANSCRIPT
+    lines = [json.loads(line) for line in written.read_text(encoding="utf-8").splitlines()]
+    assert [line["query_id"] for line in lines] == ["q1", "n1"]
+    assert lines[0]["stopped_because"] == "finished"
+    assert lines[0]["handed_over_event_ids"] == ["e1"]
+    assert lines[0]["calls"][0] == {
+        "tool": "run_sql",
+        "arguments": {"sql": "SELECT event_id FROM nowhere"},
+        "output": "The query failed: Catalog Error: Table with name nowhere does not exist!",
+        "cost": {"input_token_count": 1800, "output_token_count": 40, "gpu_seconds": 1.5},
+    }
+    assert lines[0]["model_cost"] == {
+        "input_token_count": 3700,
+        "output_token_count": 70,
+        "gpu_seconds": 2.75,
+    }
+    assert (run / VERDICT_DIRECTORY / "fixture__POINT_LOOKUP__1000.parquet").is_file()
+
+
+def test_a_run_with_no_agent_loop_writes_no_transcript_directory(tmp_path: Path) -> None:
+    sink = ParquetResultSink(tmp_path, MANIFEST)
+    sink.record_verdict(run_configuration(), verdict_metrics_of())
+
+    sink.commit()
+
+    assert not (tmp_path / "run-0001" / AGENT_TRANSCRIPT_DIRECTORY).exists()
+
+
+def test_the_in_memory_sink_holds_agent_loop_logs_until_the_commit() -> None:
+    sink = InMemoryResultSink()
+    sink.record_agent_loop_logs(A5_RUN, [agent_loop_log_of("q1")])
+    assert sink.agent_loop_logs_of(A5_RUN.arm_cell_id) == ()
+
+    sink.commit()
+
+    assert sink.agent_loop_logs_of(A5_RUN.arm_cell_id) == (agent_loop_log_of("q1"),)

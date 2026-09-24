@@ -26,6 +26,7 @@ from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, ArmFactory, register_arm
 from bakeoff.application.ports import GenerationTrail, Generator
 from bakeoff.application.verdict_run import VerdictRun, VerdictRunDependencies
+from bakeoff.domain.agents import FINISH_TOOL, AgentLoopLog, LoggedCall, LoopStop, ToolCall
 from bakeoff.domain.errors import (
     AwaitingManualResponseError,
     GeneratorUnavailableError,
@@ -38,12 +39,14 @@ from bakeoff.domain.prompts import PROMPT_TEMPLATE_ID, TRUNCATION_MARKER, Answer
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
 from bakeoff.domain.query_split import QuerySplit, SplitRole
+from bakeoff.domain.result_rows import CaseOutcomeCell
 from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult, RetrievedEvidence
 from bakeoff.domain.sweep_plan import ArmSweep, ClosedSelection, SelectedConfiguration, SweepPlan
 from bakeoff.domain.verdict_scoring import CaseScorer, GeneratedCase
 from bakeoff.domain.verdicts import GenerationResult, TokenPrices, VerdictClassification
 from bakeoff.entrypoints.compose import Composition
 from event_builders import make_event
+from fake_agent_model import COST_PER_CALL
 from fake_embedding_model import FakeEmbeddingModel
 from fake_generator import FakeGenerator
 from fake_reranker import FakeReranker
@@ -55,6 +58,8 @@ RUNG_SIZE = 12
 LATEST_FIRST = "a1_latest_first"
 WITHOUT_RANKED_LIST = "a0_long_context"
 """Named in the protocol's `evidence.arms_without_ranked_list`, so it may run with no selection."""
+AGENT_LOOP = "a6_agent_bm25"
+"""Named there too; stood in for by `agent_loop_arm`."""
 TABLE = f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}"
 LONG_MESSAGE = " ".join(f"word{index}" for index in range(700))
 
@@ -129,6 +134,50 @@ def latest_first_arm(arm_id: str) -> ArmFactory:
             )
 
     return LatestFirstArm
+
+
+def agent_loop_arm(arm_id: str) -> ArmFactory:
+    """Hands over what the newest-first arm does, as an agent loop that asked its model twice,
+    once to search and once to finish, would."""
+
+    class AgentLoopArm:
+        def __init__(
+            self, dependencies: ArmDependencies, options: Mapping[str, ProtocolValue]
+        ) -> None:
+            self._newest_first = latest_first_arm(arm_id)(dependencies, options)
+
+        @property
+        def arm_id(self) -> str:
+            return arm_id
+
+        def index(self, corpus_slice: CorpusSlice) -> IndexStatistics:
+            return self._newest_first.index(corpus_slice)
+
+        def retrieve(self, query: EvaluationQuery, depth: int) -> RetrievalResult:
+            result = self._newest_first.retrieve(query, depth)
+            calls = (
+                LoggedCall(ToolCall("search", {"query": query.text}), "[e4] ...", COST_PER_CALL),
+                LoggedCall(ToolCall(FINISH_TOOL, {}), None, COST_PER_CALL),
+            )
+            return replace(
+                result,
+                agent_loop_log=AgentLoopLog(
+                    query_id=query.query_id,
+                    question=query.text,
+                    calls=calls,
+                    stopped_because=LoopStop.FINISHED,
+                    handed_over_event_ids=result.ranked_event_ids,
+                    refused_event_ids=(),
+                ),
+            )
+
+    return AgentLoopArm
+
+
+def number_in(row: Mapping[str, CaseOutcomeCell], column: str) -> float:
+    value = row[column]
+    assert isinstance(value, int | float)
+    return float(value)
 
 
 class ScriptedGenerator:
@@ -532,6 +581,82 @@ def test_a_case_generated_under_another_configuration_is_generated_again(
     )
 
     assert generator.call_count == 6
+
+
+# ---- an agent's loop is part of its case -----------------------------------------------------
+
+
+NO_SELECTION = ClosedSelection(corpus_id=CORPUS_ID, chosen=())
+
+
+@pytest.mark.usefixtures("arms")
+def test_an_agent_loops_calls_are_added_to_what_each_case_cost(composition: Composition) -> None:
+    """Both arms hand over the same evidence, so their verdict calls cost the same; the loop's two
+    calls are what tokens per case, the first tie-break, would otherwise leave out."""
+    register_arm(AGENT_LOOP)(agent_loop_arm(AGENT_LOOP))
+    plan = replace(PLAN, arms=(ArmSweep(AGENT_LOOP, ({},)), ArmSweep(WITHOUT_RANKED_LIST, ({},))))
+    sink = InMemoryResultSink()
+
+    verdict_run(composition, FakeGenerator(), sink).run(plan, NO_SELECTION)
+
+    by_case = {(row["arm_id"], row["query_id"]): row for row in sink.case_outcome_rows_of(TABLE)}
+    loop_calls = 2
+    for query_id in ("q1", "q2", "q3"):
+        looped, plain = by_case[(AGENT_LOOP, query_id)], by_case[(WITHOUT_RANKED_LIST, query_id)]
+        assert (
+            number_in(looped, "input_token_count")
+            == number_in(plain, "input_token_count") + loop_calls * COST_PER_CALL.input_token_count
+        )
+        assert (
+            number_in(looped, "output_token_count")
+            == number_in(plain, "output_token_count")
+            + loop_calls * COST_PER_CALL.output_token_count
+        )
+        assert number_in(looped, "gpu_seconds") == pytest.approx(
+            number_in(plain, "gpu_seconds") + loop_calls * COST_PER_CALL.gpu_seconds
+        )
+    means = {row["arm_id"]: row for row in sink.verdict_rows_of(TABLE)}
+    assert number_in(means[AGENT_LOOP], "input_tokens_per_case") == pytest.approx(
+        number_in(means[WITHOUT_RANKED_LIST], "input_tokens_per_case")
+        + loop_calls * COST_PER_CALL.input_token_count
+    )
+
+
+@pytest.mark.usefixtures("arms")
+def test_each_agent_loop_is_committed_beside_the_verdicts_it_led_to(
+    composition: Composition,
+) -> None:
+    register_arm(AGENT_LOOP)(agent_loop_arm(AGENT_LOOP))
+    plan = replace(PLAN, arms=(ArmSweep(AGENT_LOOP, ({},)), ArmSweep(WITHOUT_RANKED_LIST, ({},))))
+    sink = InMemoryResultSink()
+
+    verdict_run(composition, FakeGenerator(), sink).run(plan, NO_SELECTION)
+
+    cell = f"{CORPUS_ID}/POINT_LOOKUP/{RUNG_SIZE}"
+    logs = sink.agent_loop_logs_of(f"{cell}/{AGENT_LOOP}")
+    assert [log.query_id for log in logs] == ["q1", "q2", "q3"]
+    assert all(log.handed_over_event_ids == ("e4", "e3", "e2", "e1") for log in logs)
+    assert sink.agent_loop_logs_of(f"{cell}/{WITHOUT_RANKED_LIST}") == ()
+
+
+@pytest.mark.usefixtures("arms")
+def test_a_resumed_case_counts_its_loop_again_and_its_verdict_call_once(
+    composition: Composition,
+) -> None:
+    """The trail keeps the verdict call's cost alone, and a resumed run runs the loop again: the
+    case costs what it cost the first time, not the loop twice over."""
+    register_arm(AGENT_LOOP)(agent_loop_arm(AGENT_LOOP))
+    plan = replace(PLAN, arms=(ArmSweep(AGENT_LOOP, ({},)),))
+    first_sink, first_trail = InMemoryResultSink(), InMemoryGenerationTrail()
+    verdict_run(composition, FakeGenerator(), first_sink, trail=first_trail).run(plan, NO_SELECTION)
+    resumed_sink = InMemoryResultSink()
+
+    outcome = verdict_run(
+        composition, ScriptedGenerator(), resumed_sink, earlier_cases=tuple(first_trail.generated)
+    ).run(plan, NO_SELECTION)
+
+    assert outcome.reused_case_count == 3
+    assert resumed_sink.case_outcome_rows_of(TABLE) == first_sink.case_outcome_rows_of(TABLE)
 
 
 @pytest.mark.usefixtures("arms")

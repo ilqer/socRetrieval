@@ -22,6 +22,10 @@ from bakeoff.application.arm_registry import ArmDependencies, is_registered
 from bakeoff.domain.agents import (
     AGENT_PROMPT_ID,
     FINISH_TOOL,
+    UNREADABLE_CALL,
+    AgentLoopLog,
+    LoopStop,
+    ModelCost,
     ToolCall,
     ToolSpecification,
     count_conversation_tokens,
@@ -31,8 +35,9 @@ from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.hashing import canonical_digest
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.rendering import RenderProfile, render_event
+from bakeoff.domain.retrieval import RetrievalResult
 from event_builders import make_event
-from fake_agent_model import FakeAgentModel
+from fake_agent_model import COST_PER_CALL, FakeAgentModel
 from fake_embedding_model import FakeEmbeddingModel
 from fake_lexical_index import FakeLexicalIndex
 from fake_reranker import FakeReranker
@@ -93,6 +98,12 @@ def protocol_with(
 def window_leaving(protocol: ProtocolConstants, conversation_tokens: int) -> int:
     """The window whose room for the conversation, once the reply is reserved, is exactly this."""
     return conversation_tokens + protocol.require_integer("generator.max_output_tokens")
+
+
+def loop_log(result: RetrievalResult) -> AgentLoopLog:
+    """What the loop did, which A6 hands back with every retrieval."""
+    assert result.agent_loop_log is not None
+    return result.agent_loop_log
 
 
 def search(text: str) -> ToolCall:
@@ -163,10 +174,10 @@ def test_finish_ids_written_as_the_search_shows_them_are_still_retrieved(
     result = arm.retrieve(QUERY, depth=10)
 
     assert result.ranked_event_ids == ("e3", "e1")
-    assert arm.never_shown_id_count_by_query_id == {"PL-1": 0}
+    assert loop_log(result).refused_event_ids == ()
 
 
-def test_an_event_the_agent_was_never_shown_is_not_retrieved_and_is_counted(
+def test_an_event_the_agent_was_never_shown_is_not_retrieved_and_is_refused_by_name(
     protocol: ProtocolConstants,
 ) -> None:
     # The forced search showed e1 and e3; e4 exists but was never shown, e9 does not exist.
@@ -176,7 +187,7 @@ def test_an_event_the_agent_was_never_shown_is_not_retrieved_and_is_counted(
     result = arm.retrieve(QUERY, depth=10)
 
     assert result.ranked_event_ids == ("e1",)
-    assert arm.never_shown_id_count_by_query_id == {"PL-1": 2}
+    assert loop_log(result).refused_event_ids == ("e4", "e9")
 
 
 def test_an_agent_that_spends_its_budget_hands_over_what_it_saw_cut_to_depth(
@@ -188,11 +199,33 @@ def test_an_agent_that_spends_its_budget_hands_over_what_it_saw_cut_to_depth(
 
     result = arm.retrieve(QUERY, depth=3)
 
-    assert len(arm.turns_by_query_id["PL-1"]) == budget
+    log = loop_log(result)
+    assert len(log.calls) == budget
     # Seen in the order e1, e3 (the forced search), e2 (dns), e4 (web); the first three are kept.
     assert result.ranked_event_ids == ("e1", "e3", "e2")
-    assert arm.has_run_out_of_window_by_query_id == {"PL-1": False}
-    assert arm.never_shown_id_count_by_query_id == {"PL-1": 0}
+    assert log.stopped_because is LoopStop.CALL_BUDGET_SPENT
+    assert log.refused_event_ids == ()
+
+
+def test_the_log_keeps_every_call_what_it_returned_and_what_asking_for_it_cost(
+    protocol: ProtocolConstants,
+) -> None:
+    agent = FakeAgentModel([search("dns label"), finish("e2, e1")])
+
+    result = indexed_arm(protocol, agent).retrieve(QUERY, depth=10)
+
+    log = loop_log(result)
+    forced, searched, finished = log.calls
+    # The forced first search asked no model; the agent's own two calls each cost one call.
+    assert (forced.call, forced.cost) == (search("when did bpotter use the vpn"), None)
+    assert (searched.call, searched.cost) == (search("dns label"), COST_PER_CALL)
+    assert searched.tool_output is not None
+    assert searched.tool_output.startswith("[e2] ")
+    assert (finished.call, finished.tool_output) == (finish("e2, e1"), None)
+    assert log.stopped_because is LoopStop.FINISHED
+    assert log.handed_over_event_ids == ("e2", "e1")
+    assert log.model_cost == ModelCost.total_of([COST_PER_CALL, COST_PER_CALL])
+    assert result.agent_loop_cost == log.model_cost
 
 
 def test_each_event_a_search_shows_is_cut_to_the_per_event_token_cap(
@@ -205,10 +238,10 @@ def test_each_event_a_search_shows_is_cut_to_the_per_event_token_cap(
     result = arm.retrieve(QUERY, depth=10)
 
     # e1 renders as eight words; four fit only as three words and the one-word marker.
-    assert arm.turns_by_query_id["PL-1"][0].tool_output.splitlines() == [
-        "[e1] event_id=e1 timestamp_utc=2026-03-01T09:00:00+00:00 source_system=auth [truncated]",
-        "[e3] event_id=e3 timestamp_utc=2026-03-01T09:02:00+00:00 source_system=auth [truncated]",
-    ]
+    assert loop_log(result).calls[0].tool_output == (
+        "[e1] event_id=e1 timestamp_utc=2026-03-01T09:00:00+00:00 source_system=auth [truncated]\n"
+        "[e3] event_id=e3 timestamp_utc=2026-03-01T09:02:00+00:00 source_system=auth [truncated]"
+    )
     # What is handed over is whole: the verdict prompt cuts it again, to the same cap.
     assert result.evidence[0].rendered_text == render_event(
         EVENTS[0], RenderProfile.from_protocol(capped)
@@ -227,7 +260,7 @@ def test_a_window_with_no_room_for_the_conversation_stops_before_the_agent_is_as
     assert agent.transcripts == []
     # As if the budget had run out: the forced search showed e1 and e3, cut to depth 1.
     assert result.ranked_event_ids == ("e1",)
-    assert arm.has_run_out_of_window_by_query_id == {"PL-1": True}
+    assert loop_log(result).stopped_because is LoopStop.WINDOW_FULL
 
 
 def test_a_conversation_exactly_filling_the_window_is_sent_and_one_past_it_is_not(
@@ -248,12 +281,12 @@ def test_a_conversation_exactly_filling_the_window_is_sent_and_one_past_it_is_no
 
     # The first call fits exactly and searches for dns; with e2 in it the next would not fit.
     assert len(agent.transcripts) == 1
-    assert [turn.call for turn in arm.turns_by_query_id["PL-1"]] == [
+    assert [logged.call for logged in loop_log(result).calls] == [
         search("when did bpotter use the vpn"),
         search("dns"),
     ]
     assert result.ranked_event_ids == ("e1", "e3", "e2")
-    assert arm.has_run_out_of_window_by_query_id == {"PL-1": True}
+    assert loop_log(result).stopped_because is LoopStop.WINDOW_FULL
 
 
 def test_the_config_hash_names_the_agent_prompt(protocol: ProtocolConstants) -> None:
@@ -323,11 +356,31 @@ def test_an_unknown_tool_is_answered_with_the_tools_and_spends_a_call(
     agent = FakeAgentModel([ToolCall("read_file", {"path": "/etc/passwd"}), finish("e1")])
     arm = indexed_arm(protocol, agent)
 
-    arm.retrieve(QUERY, depth=10)
+    result = arm.retrieve(QUERY, depth=10)
 
-    answered = arm.turns_by_query_id["PL-1"][1].tool_output
-    assert "No tool 'read_file'" in answered
-    assert SEARCH_TOOL in answered
+    assert loop_log(result).calls[1].tool_output == (
+        "No tool 'read_file'. Call one of: bm25_search, finish, as one JSON object."
+    )
+
+
+def test_a_reply_no_call_could_be_read_from_is_answered_with_why(
+    protocol: ProtocolConstants,
+) -> None:
+    unreadable = ToolCall(
+        UNREADABLE_CALL,
+        {"reply": '{"tool": "bm25_search"'},
+        unreadable_because="it is not valid JSON (Expecting ',' delimiter: line 1 column 23)",
+    )
+    agent = FakeAgentModel([unreadable, finish("e1")])
+    arm = indexed_arm(protocol, agent)
+
+    result = arm.retrieve(QUERY, depth=10)
+
+    assert loop_log(result).calls[1].tool_output == (
+        "No call could be read from your reply: it is not valid JSON (Expecting ',' delimiter: "
+        "line 1 column 23). Reply with exactly one JSON object calling one of: bm25_search, "
+        "finish."
+    )
 
 
 def test_an_arm_built_without_an_agent_model_is_refused(protocol: ProtocolConstants) -> None:

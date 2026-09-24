@@ -31,6 +31,9 @@ from bakeoff.application.arm_registry import ArmDependencies, is_registered
 from bakeoff.domain.agents import (
     AGENT_PROMPT_ID,
     FINISH_TOOL,
+    AgentLoopLog,
+    LoopStop,
+    ModelCost,
     ToolCall,
     ToolSpecification,
     count_conversation_tokens,
@@ -40,8 +43,9 @@ from bakeoff.domain.events import CorpusSlice
 from bakeoff.domain.hashing import canonical_digest
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.rendering import RenderProfile, render_event
+from bakeoff.domain.retrieval import RetrievalResult
 from event_builders import make_event
-from fake_agent_model import FakeAgentModel
+from fake_agent_model import COST_PER_CALL, FakeAgentModel
 from fake_embedding_model import FakeEmbeddingModel
 from fake_lexical_index import FakeLexicalIndex
 from fake_reranker import FakeReranker
@@ -78,6 +82,9 @@ SLICE = CorpusSlice(
 )
 QUERY = replace(make_query("PL-1"), text="when did bpotter use the vpn")
 EVERY_EVENT_BY_TIME = "SELECT event_id FROM events ORDER BY timestamp_utc"
+BPOTTER_EVENTS = "SELECT event_id FROM events WHERE user_name = 'bpotter' ORDER BY 1"
+MBROWN_EVENTS = "SELECT event_id FROM events WHERE user_name = 'mbrown'"
+NOBODY_EVENTS = "SELECT event_id FROM events WHERE user_name = 'nobody'"
 OPTIONS: Mapping[str, ProtocolValue] = {
     "agent_model": "fake-agent",
     "agent_prompt": AGENT_PROMPT_ID,
@@ -124,11 +131,32 @@ def window_leaving(protocol: ProtocolConstants, conversation_tokens: int) -> int
     return conversation_tokens + protocol.require_integer("generator.max_output_tokens")
 
 
+def loop_log(result: RetrievalResult) -> AgentLoopLog:
+    """What the loop did, which A5 hands back with every retrieval."""
+    assert result.agent_loop_log is not None
+    return result.agent_loop_log
+
+
+def output_of(result: RetrievalResult, position: int) -> str:
+    """What the arm answered the agent's call at `position`, the first being 0."""
+    output = loop_log(result).calls[position].tool_output
+    assert output is not None
+    return output
+
+
+def statements_in(result: RetrievalResult) -> tuple[str, ...]:
+    """Every statement the agent wrote, in the order it wrote them."""
+    return tuple(
+        logged.call.arguments["sql"]
+        for logged in loop_log(result).calls
+        if logged.call.tool_name in (RUN_TOOL, FINISH_TOOL)
+    )
+
+
 def answer_to(protocol: ProtocolConstants, call: ToolCall) -> str:
     """What the arm answers one call with, the agent finishing straight after it."""
     arm = indexed_arm(protocol, FakeAgentModel([call, finish(EVERY_EVENT_BY_TIME)]))
-    arm.retrieve(QUERY, depth=10)
-    return arm.turns_by_query_id[QUERY.query_id][0].tool_output
+    return output_of(arm.retrieve(QUERY, depth=10), 0)
 
 
 def protocol_with(protocol: ProtocolConstants, key: str, value: ProtocolValue) -> ProtocolConstants:
@@ -227,10 +255,10 @@ def test_the_probe_shows_no_more_values_than_its_limit(protocol: ProtocolConstan
         FakeAgentModel([probe("message", "vpn"), finish(EVERY_EVENT_BY_TIME)]),
     )
 
-    arm.retrieve(QUERY, depth=10)
+    result = arm.retrieve(QUERY, depth=10)
 
     # Three messages contain "vpn"; sorted, "VPN LOGIN mbrown" comes first and alone.
-    assert arm.turns_by_query_id["PL-1"][0].tool_output == "message=VPN LOGIN mbrown"
+    assert output_of(result, 0) == "message=VPN LOGIN mbrown"
 
 
 @pytest.mark.parametrize("column", ["label_run_id", "label_step_label", "colour"])
@@ -295,6 +323,7 @@ def test_finish_drops_event_ids_the_rung_does_not_hold_before_cutting_to_depth(
 
     # e9 is made up and dropped, the second e2 is a repeat; of e2, e1, e3 the first two remain.
     assert result.ranked_event_ids == ("e2", "e1")
+    assert loop_log(result).refused_event_ids == ("e9",)
 
 
 @pytest.mark.parametrize(
@@ -318,8 +347,7 @@ def test_anything_but_a_single_select_is_refused_and_the_table_survives(
 
     result = arm.retrieve(QUERY, depth=10)
 
-    refused = arm.turns_by_query_id["PL-1"][0].tool_output
-    assert refused == "Only one SELECT statement runs here; nothing else is allowed."
+    assert output_of(result, 0) == "Only one SELECT statement runs here; nothing else is allowed."
     assert result.ranked_event_ids == ("e1", "e2", "e3", "e4", "e5")
     assert list(tmp_path.iterdir()) == []
 
@@ -359,12 +387,53 @@ def test_a_finish_that_hands_over_nothing_spends_a_call_and_the_loop_goes_on(
 
     result = arm.retrieve(QUERY, depth=10)
 
-    (spent_turn,) = arm.turns_by_query_id["PL-1"]
-    assert spent_turn.tool_output.endswith(
+    assert output_of(result, 0).endswith(
         "Nothing was handed over: finish needs one SELECT that runs and returns the event_id "
         "column."
     )
     assert agent.transcripts[1].calls_left == agent.transcripts[0].calls_left - 1
+    assert result.ranked_event_ids == ("e1", "e3")
+
+
+def test_a_finish_that_returns_no_rows_is_told_so_and_the_loop_goes_on(
+    protocol: ProtocolConstants,
+) -> None:
+    """A filter matching no row is far more often a wrong guess at a value than the answer, and
+    ending the loop there handed the verdict nothing, with what run_sql had found forgotten."""
+    agent = FakeAgentModel([run_sql(BPOTTER_EVENTS), finish(NOBODY_EVENTS), finish(MBROWN_EVENTS)])
+    arm = indexed_arm(protocol, agent)
+
+    result = arm.retrieve(QUERY, depth=10)
+
+    assert output_of(result, 1) == (
+        "Row count: 0.\nNothing was handed over: the query returned no rows. To hand over no "
+        "events, call finish with the same SELECT again."
+    )
+    assert len(agent.transcripts) == 3
+    assert result.ranked_event_ids == ("e5",)
+
+
+def test_a_finish_repeated_after_it_returned_no_rows_hands_over_nothing(
+    protocol: ProtocolConstants,
+) -> None:
+    """The agent was told the query finds nothing and chose it again: that is its answer, and on
+    a null query it is the right one."""
+    agent = FakeAgentModel([run_sql(BPOTTER_EVENTS), finish(NOBODY_EVENTS), finish(NOBODY_EVENTS)])
+
+    result = indexed_arm(protocol, agent).retrieve(QUERY, depth=10)
+
+    assert len(agent.transcripts) == 3
+    assert result.ranked_event_ids == ()
+
+
+def test_a_query_that_finds_nothing_does_not_replace_what_an_earlier_one_found(
+    protocol: ProtocolConstants,
+) -> None:
+    # Once the script runs out the fake keeps calling finish with no SQL, spending the budget.
+    agent = FakeAgentModel([run_sql(BPOTTER_EVENTS), run_sql(NOBODY_EVENTS), finish(NOBODY_EVENTS)])
+
+    result = indexed_arm(protocol, agent).retrieve(QUERY, depth=10)
+
     assert result.ranked_event_ids == ("e1", "e3")
 
 
@@ -384,7 +453,8 @@ def test_an_agent_that_spends_its_budget_hands_over_its_last_query_with_event_id
 
     result = arm.retrieve(QUERY, depth=10)
 
-    assert len(arm.turns_by_query_id["PL-1"]) == budget
+    assert len(loop_log(result).calls) == budget
+    assert loop_log(result).stopped_because is LoopStop.CALL_BUDGET_SPENT
     # The count has no event_id column, so the mbrown query before it is the last that counts.
     assert result.ranked_event_ids == ("e5",)
 
@@ -402,14 +472,32 @@ def test_every_statement_the_agent_writes_is_logged_per_query(
     )
     arm = indexed_arm(protocol, agent)
 
-    arm.retrieve(QUERY, depth=10)
-    arm.retrieve(replace(QUERY, query_id="PL-2"), depth=10)
+    first = arm.retrieve(QUERY, depth=10)
+    second = arm.retrieve(replace(QUERY, query_id="PL-2"), depth=10)
 
-    # The refused DROP is logged too; the probe is the arm's own statement, logged as a turn.
-    assert arm.statements_by_query_id == {
-        "PL-1": ("DROP TABLE events", "SELECT event_id FROM events"),
-        "PL-2": ("SELECT event_id FROM events WHERE user_name = 'mbrown'",),
-    }
+    # The refused DROP is logged too; the probe is the arm's own statement, logged as its call.
+    assert [statements_in(first), statements_in(second)] == [
+        ("DROP TABLE events", "SELECT event_id FROM events"),
+        ("SELECT event_id FROM events WHERE user_name = 'mbrown'",),
+    ]
+    assert [logged.call.tool_name for logged in loop_log(second).calls] == [PROBE_TOOL, FINISH_TOOL]
+
+
+def test_the_log_keeps_each_statement_with_its_error_or_result_and_what_it_cost(
+    protocol: ProtocolConstants,
+) -> None:
+    agent = FakeAgentModel([run_sql("SELECT event_id FROM nowhere"), finish(BPOTTER_EVENTS)])
+
+    result = indexed_arm(protocol, agent).retrieve(QUERY, depth=10)
+
+    log = loop_log(result)
+    failed, finished = log.calls
+    assert output_of(result, 0).startswith("The query failed: Catalog Error")
+    assert output_of(result, 1).startswith("Row count: 2. The first 2:")
+    assert (failed.cost, finished.cost) == (COST_PER_CALL, COST_PER_CALL)
+    assert log.stopped_because is LoopStop.FINISHED
+    assert log.handed_over_event_ids == ("e1", "e3")
+    assert result.agent_loop_cost == ModelCost.total_of([COST_PER_CALL, COST_PER_CALL])
 
 
 def test_an_unknown_tool_is_answered_with_the_tool_list(protocol: ProtocolConstants) -> None:
@@ -479,7 +567,7 @@ def test_a_window_with_no_room_for_the_conversation_stops_before_the_agent_is_as
     # As if the budget had run out before any query returned an event_id: nothing to hand over.
     assert agent.transcripts == []
     assert result.ranked_event_ids == ()
-    assert arm.has_run_out_of_window_by_query_id == {"PL-1": True}
+    assert loop_log(result).stopped_because is LoopStop.WINDOW_FULL
 
 
 def test_a_conversation_exactly_filling_the_window_is_sent_and_one_past_it_is_not(
@@ -507,15 +595,15 @@ def test_a_conversation_exactly_filling_the_window_is_sent_and_one_past_it_is_no
     # what the bpotter query returned is handed over, as if the budget had run out.
     assert len(agent.transcripts) == 1
     assert result.ranked_event_ids == ("e1", "e3")
-    assert arm.has_run_out_of_window_by_query_id == {"PL-1": True}
+    assert loop_log(result).stopped_because is LoopStop.WINDOW_FULL
 
 
 def test_an_agent_that_finishes_did_not_run_out_of_window(protocol: ProtocolConstants) -> None:
     arm = indexed_arm(protocol, FakeAgentModel([finish(EVERY_EVENT_BY_TIME)]))
 
-    arm.retrieve(QUERY, depth=10)
+    result = arm.retrieve(QUERY, depth=10)
 
-    assert arm.has_run_out_of_window_by_query_id == {"PL-1": False}
+    assert loop_log(result).stopped_because is LoopStop.FINISHED
 
 
 def test_the_config_hash_names_the_agent_prompt(protocol: ProtocolConstants) -> None:

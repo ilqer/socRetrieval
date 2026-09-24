@@ -49,7 +49,8 @@ alone is only part of the evidence."""
 
 INPUT_WINDOW_TOKENS: Final = 8192
 """The longest input the model card's reference code scores, frame included. A longer pair is cut
-to it (`Qwen3Reranker`). Four inputs this long fill one batch of `ENCODE_BATCH_PADDED_TOKENS`."""
+to it (`Qwen3Reranker`). Four inputs this long fill one batch of the default budget,
+`ENCODE_BATCH_PADDED_TOKENS`; under a budget this size or smaller, each goes alone."""
 
 
 class _CausalLanguageModel:
@@ -117,18 +118,26 @@ class Qwen3Reranker:
 
     An input longer than `INPUT_WINDOW_TOKENS` is cut to it by dropping the document's tail. The
     frame is kept whole, because the score is read at its last token, and the query precedes the
-    document, so it survives. Batches hold at most `ENCODE_BATCH_PADDED_TOKENS` padded tokens,
-    the embedding path's budget, so the GPU sees one memory ceiling for both.
+    document, so it survives. Batches hold at most `encode_batch_padded_tokens` padded tokens, the
+    budget the embedding model is handed, so the GPU sees one memory ceiling for both: a run that
+    lowers it to share the card with a served model (`BAKEOFF_ENCODE_BATCH_PADDED_TOKENS`) lowers
+    it for reranking too. Like the embedding model's, the budget changes memory, never a score.
 
     `load_model` turns a model identifier into the object that tokenises and scores; it is called
     on the first rerank, never at construction.
     """
 
     def __init__(
-        self, model_id: str, load_model: Callable[[str], Any] = _load_causal_language_model
+        self,
+        model_id: str,
+        load_model: Callable[[str], Any] = _load_causal_language_model,
+        encode_batch_padded_tokens: int = ENCODE_BATCH_PADDED_TOKENS,
     ) -> None:
+        if encode_batch_padded_tokens < 1:
+            raise InvalidConfigurationError("a rerank batch holds at least one padded token")
         self._model_id = model_id
         self._load_model = load_model
+        self._encode_batch_padded_tokens = encode_batch_padded_tokens
         self._model: Any | None = None
 
     @property
@@ -145,7 +154,11 @@ class Qwen3Reranker:
             model,
             [format_query_document_pair(query_text, candidate.text) for candidate in candidates],
         )
-        return rank_to_depth(candidates, _yes_probabilities(model, inputs), depth)
+        return rank_to_depth(
+            candidates,
+            _yes_probabilities(model, inputs, self._encode_batch_padded_tokens),
+            depth,
+        )
 
     def _loaded(self) -> Any:
         if self._model is None:
@@ -237,12 +250,13 @@ def _frame_within_window(model: Any, pairs: Sequence[str]) -> list[list[int]]:
     ]
 
 
-def _yes_probabilities(model: Any, inputs: Sequence[list[int]]) -> list[float]:
-    """One probability per input, in input order, scored in batches the embedding path's size."""
+def _yes_probabilities(
+    model: Any, inputs: Sequence[list[int]], batch_padded_tokens: int
+) -> list[float]:
+    """One probability per input, in input order, scored in batches of at most
+    `batch_padded_tokens` padded tokens."""
     probability_by_position: dict[int, float] = {}
-    for positions in batches_within_token_budget(
-        [len(ids) for ids in inputs], ENCODE_BATCH_PADDED_TOKENS
-    ):
+    for positions in batches_within_token_budget([len(ids) for ids in inputs], batch_padded_tokens):
         answers = model.yes_no_logits([inputs[position] for position in positions])
         for position, (no_logit, yes_logit) in zip(positions, answers, strict=True):
             probability_by_position[position] = yes_probability(no_logit, yes_logit)

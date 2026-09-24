@@ -26,6 +26,15 @@ on every null query would otherwise lead the correct-abstention column.
 Every column that is a mean over cases is computed from each case's own value
 (`score_each_case`), which is what the paired tests read, so a per-case value and the mean the
 table reports cannot drift apart.
+
+**A case costs every call it made to the served model.** Its tokens and GPU seconds add an agent
+loop's calls to the verdict call's (`AnsweredCase.input_token_count`): cost is additive
+(ARCHITECTURE 20), and a tie is broken on tokens per case first (protocol
+`significance.win_rule`), so the verdict call alone would rank an agent that spent eighty calls as
+cheap as an arm that spent none. `cost_per_case` prices them all at the one rate `TokenPrices`
+holds, which is right while the loop and the verdict are served by one model, as every plan has
+them. The latency percentiles stay the verdict call's, as they are for every arm: no arm's
+retrieval time is in them, and an agent's loop is its retrieval.
 """
 
 from __future__ import annotations
@@ -33,6 +42,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from bakeoff.domain.agents import NO_MODEL_COST, ModelCost
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.gold import GoldSet
 from bakeoff.domain.metrics import (
@@ -72,11 +82,35 @@ class AnsweredCase:
     is_unreadable_reply: bool = False
     """The reply failed the verdict schema, and `generation` holds the abstention it is read as
     (`abstention_for_an_unreadable_reply`)."""
+    agent_loop_cost: ModelCost = NO_MODEL_COST
+    """What the served model cost while an agent loop chose the evidence (A5, A6), which
+    `generation` does not hold: it is the verdict call's alone. Measured again whenever the loop
+    runs again, a resumed run's included, since a resumed run retrieves again."""
 
     @property
     def query_id(self) -> str:
         """Derived, never stored a second time: the two could then disagree."""
         return self.generation.query_id
+
+    @property
+    def input_token_count(self) -> int:
+        """Every token the served model read for this case: the agent loop's calls and the
+        verdict's. Cost is additive (ARCHITECTURE 20), and counting the verdict call alone would
+        rank an agent that spent eighty calls as cheap as one that spent none, which is the first
+        thing a tie is broken on (protocol `significance.win_rule`)."""
+        return self.generation.input_token_count + self.agent_loop_cost.input_token_count
+
+    @property
+    def output_token_count(self) -> int:
+        """Every token the served model wrote for this case, the agent loop's and the verdict's."""
+        return self.generation.output_token_count + self.agent_loop_cost.output_token_count
+
+    @property
+    def gpu_seconds(self) -> float:
+        """How long the served model held the card for this case: the wall clock of every call it
+        made, the agent loop's and the verdict's, since a local model owns the device for the
+        whole of each. Time between calls, running a tool, is not the model's and is left out."""
+        return self.generation.generation_latency_ms / 1000 + self.agent_loop_cost.gpu_seconds
 
     @property
     def is_null_case(self) -> bool:
@@ -280,9 +314,9 @@ def _score_case(case: AnsweredCase, request: ScoringRequest) -> CaseOutcome:
         citation_precision=precision,
         citation_recall=_citation_recall(case, request) if is_answerable else None,
         is_gated_correct=_is_correct_and_grounded(case),
-        input_token_count=case.generation.input_token_count,
-        output_token_count=case.generation.output_token_count,
-        gpu_seconds=case.generation.generation_latency_ms / 1000,
+        input_token_count=case.input_token_count,
+        output_token_count=case.output_token_count,
+        gpu_seconds=case.gpu_seconds,
         step_recall=_step_recall(case, gold) if is_chain and is_answerable else None,
         order_agreement_tau=_order_agreement(step_order),
     )

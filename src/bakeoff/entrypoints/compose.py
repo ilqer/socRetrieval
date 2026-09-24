@@ -179,11 +179,13 @@ def reference_run_configuration(
 
 
 def encode_batch_padded_tokens() -> int:
-    """How many padded tokens one embedding batch may hold on this machine.
+    """How many padded tokens one batch through the embedding model or the Qwen3 reranker may
+    hold on this machine.
 
-    A fact about the card, not about the run: batching changes memory, never the vectors, so it
-    stays out of the config hash. Mode E sets it lower (`BAKEOFF_ENCODE_BATCH_PADDED_TOKENS`)
-    because the served generator already holds most of the card.
+    A fact about the card, not about the run: batching changes memory, never the vectors or the
+    scores, so it stays out of the config hash. Mode E sets it lower
+    (`BAKEOFF_ENCODE_BATCH_PADDED_TOKENS`) because the served generator already holds most of the
+    card, and A4 reranks on that card between one case's generation and the next.
     """
     from_environment = os.environ.get(ENCODE_BATCH_PADDED_TOKENS_VARIABLE, "").strip()
     if not from_environment:
@@ -230,11 +232,14 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
         return embedding_model_by_id[chosen]
 
     def new_reranker(options: Mapping[str, ProtocolValue]) -> Reranker:
-        """Qwen3-Reranker scores with a causal model's yes/no logits and has its own adapter;
-        every other reranker the sweep names is a sentence-transformers cross-encoder."""
+        """Qwen3-Reranker scores with a causal model's yes/no logits and has its own adapter,
+        batched under the embedding model's budget; every other reranker the sweep names is a
+        sentence-transformers cross-encoder."""
         chosen = str(options.get("rerank_model", composition.protocol.require_text("rerank.model")))
         if QWEN3_RERANKER_FAMILY in chosen:
-            return Qwen3Reranker(model_id=chosen)
+            return Qwen3Reranker(
+                model_id=chosen, encode_batch_padded_tokens=encode_batch_padded_tokens()
+            )
         return CrossEncoderReranker(model_id=chosen)
 
     def new_token_counter(options: Mapping[str, ProtocolValue]) -> TokenCounter:
@@ -278,7 +283,8 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
                     if options.get(AGENT_REASONING_EFFORT_OPTION) is None
                     else str(options.get(AGENT_REASONING_EFFORT_OPTION))
                 ),
-            )
+            ),
+            composition.clock,
         )
 
     return ArmDependencies(
