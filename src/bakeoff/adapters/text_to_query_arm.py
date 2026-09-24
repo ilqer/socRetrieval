@@ -15,11 +15,13 @@ and nothing else. What runs is the statement the parser judged, not the text it 
 What A5 hands over is what its `finish` query returns, in its order, cut to the depth asked for,
 and only events the rung holds: a query can make up an `event_id`, and a made-up one is not
 retrieved. An agent that spends the whole budget hands over what its last query with an
-`event_id` column returned.
+`event_id` column returned. Each output is small, but every one stays in the conversation, so the
+loop also stops, as if the budget had run out, before a call would not fit the model's window.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 import threading
 from collections.abc import Mapping, Sequence
@@ -29,14 +31,19 @@ import pyarrow as pa
 
 from bakeoff.adapters.event_row import EVENT_COLUMNS, LABEL_COLUMNS, arrow_type_of, to_event_row
 from bakeoff.application.arm_registry import ArmDependencies, register_arm
-from bakeoff.application.ports import AgentModel, Retriever
+from bakeoff.application.ports import AgentModel, Retriever, TokenCounter
 from bakeoff.domain.agents import (
+    AGENT_PROMPT_ID,
     FINISH_TOOL,
     AgentTranscript,
     AgentTurn,
     ToolCall,
     ToolSpecification,
+    count_conversation_tokens,
     finish_tool,
+    require_agent_prompt,
+    require_conversation_token_limit,
+    require_positive_count,
 )
 from bakeoff.domain.chunking import ChunkingOptions
 from bakeoff.domain.errors import IndexBuildError, InvalidConfigurationError
@@ -79,6 +86,7 @@ TOOLS = (
     ),
     finish_tool("sql", f"the final SELECT; it must return the {EVENT_ID_COLUMN} column"),
 )
+"""Part of what the agent is shown: a change of wording here is a new `AGENT_PROMPT_ID`."""
 
 
 class TextToQueryArm:
@@ -100,18 +108,34 @@ class TextToQueryArm:
                 "this arm implements count_plus_first_N_rows"
             )
         self._shown_row_count = int(execution_returns.group(1))
-        self._sample_row_count = _whole_number(settings, "schema_tool_sample_rows")
-        self._value_probe_limit = _whole_number(settings, "value_probe_limit")
-        self._call_budget = _whole_number(settings, "call_budget")
-        self._query_timeout_seconds = _whole_number(settings, "query_timeout_seconds")
-        self._result_row_limit = _whole_number(settings, "result_row_limit")
+        self._sample_row_count = require_positive_count(
+            settings, _SETTINGS_PATH, "schema_tool_sample_rows"
+        )
+        self._value_probe_limit = require_positive_count(
+            settings, _SETTINGS_PATH, "value_probe_limit"
+        )
+        self._call_budget = require_positive_count(settings, _SETTINGS_PATH, "call_budget")
+        self._query_timeout_seconds = require_positive_count(
+            settings, _SETTINGS_PATH, "query_timeout_seconds"
+        )
+        self._result_row_limit = require_positive_count(
+            settings, _SETTINGS_PATH, "result_row_limit"
+        )
         self._query_memory_limit = str(settings.get("query_memory_limit", ""))
         if not self._query_memory_limit:
-            raise InvalidConfigurationError("arms.a5_text_to_query.query_memory_limit is required")
+            raise InvalidConfigurationError(f"{_SETTINGS_PATH}.query_memory_limit is required")
+        require_agent_prompt(ARM_ID, options)
+        self._conversation_token_limit = require_conversation_token_limit(
+            ARM_ID, options, protocol.require_integer("generator.max_output_tokens")
+        )
         self._event_store = dependencies.event_store
         self._clock = dependencies.clock
+        self._token_counter: TokenCounter = dependencies.new_token_counter(options)
         self._agent: AgentModel = dependencies.new_agent_model(options)
         self._options = dict(options)
+        self._configuration_digest = canonical_digest(
+            {"arm_id": ARM_ID, "agent_prompt": AGENT_PROMPT_ID, "options": self._options}
+        )[:12]
         self._render_profile = RenderProfile.from_protocol(protocol)
         self._chunking = ChunkingOptions.from_protocol(protocol)
         self._rung = RenderedRung.of((), self._render_profile, self._chunking)
@@ -121,6 +145,9 @@ class TextToQueryArm:
         """Every statement the agent wrote per query, refused ones included (`log_every_query`)."""
         self.turns_by_query_id: dict[str, tuple[AgentTurn, ...]] = {}
         """Every call and output per query, kept so a run can log what the agent did."""
+        self.has_run_out_of_window_by_query_id: dict[str, bool] = {}
+        """Whether each query's loop stopped because its next call would not fit the model's
+        window, handing over as if the budget had run out. How often is the count of True."""
 
     @property
     def arm_id(self) -> str:
@@ -146,13 +173,21 @@ class TextToQueryArm:
         if connection is None:
             raise IndexBuildError(f"{ARM_ID}: retrieve before index; there is no table to query")
         started_seconds = self._clock.monotonic_seconds()
+        # The whole conversation is sent again before every call; counting each text once per
+        # query keeps a long loop from tokenising its first output once for every call after it.
+        count_tokens = functools.cache(self._token_counter.count)
         statements: list[str] = []
         turns: list[AgentTurn] = []
         last_event_ids: tuple[str, ...] = ()
+        has_run_out_of_window = False
         while len(turns) < self._call_budget:
-            call = self._agent.next_call(
-                AgentTranscript(query.text, TOOLS, tuple(turns), self._call_budget - len(turns))
+            transcript = AgentTranscript(
+                query.text, TOOLS, tuple(turns), self._call_budget - len(turns)
             )
+            if count_conversation_tokens(transcript, count_tokens) > self._conversation_token_limit:
+                has_run_out_of_window = True
+                break
+            call = self._agent.next_call(transcript)
             if call.tool_name not in (RUN_TOOL, FINISH_TOOL):
                 turns.append(AgentTurn(call, self._answer(connection, call)))
                 continue
@@ -168,6 +203,7 @@ class TextToQueryArm:
             turns.append(AgentTurn(call, output))
         self.statements_by_query_id[query.query_id] = tuple(statements)
         self.turns_by_query_id[query.query_id] = tuple(turns)
+        self.has_run_out_of_window_by_query_id[query.query_id] = has_run_out_of_window
         event_ids_in_rung = [event_id for event_id in last_event_ids if event_id in self._event_ids]
         elapsed_seconds = self._clock.monotonic_seconds() - started_seconds
         return RetrievalResult(
@@ -183,7 +219,7 @@ class TextToQueryArm:
                 for rank, event_id in enumerate(event_ids_in_rung[:depth], start=1)
             ),
             retrieval_latency_ms=elapsed_seconds * 1000.0,
-            config_hash=canonical_digest({"arm_id": ARM_ID, "options": self._options})[:12],
+            config_hash=self._configuration_digest,
         )
 
     def _answer(self, connection: duckdb.DuckDBPyConnection, call: ToolCall) -> str:
@@ -296,15 +332,6 @@ def _rows_as_text(column_names: Sequence[str], rows: Sequence[tuple[object, ...]
         " | ".join(f"{name}={value}" for name, value in zip(column_names, row, strict=True))
         for row in rows
     )
-
-
-def _whole_number(settings: Mapping[str, ProtocolValue], key: str) -> int:
-    value = settings.get(key)
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise InvalidConfigurationError(
-            f"{_SETTINGS_PATH}.{key} is {value!r}, not a positive count"
-        )
-    return value
 
 
 @register_arm(ARM_ID)

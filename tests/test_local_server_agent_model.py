@@ -2,7 +2,9 @@
 
 The server is a real HTTP server on the loopback address answering as an OpenAI-compatible endpoint
 would, so the conversation sent, the protocol's settings and the reading of the reply all run for
-real. `read_call` is also tested on its own, over the replies a small served model actually writes.
+real. `read_call` is also tested on its own, over the replies a small served model actually writes,
+and so are the two things the arms read off the same conversation: its token count and the ids a
+`finish` call names.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from bakeoff.domain.agents import (
     AgentTurn,
     ToolCall,
     ToolSpecification,
+    count_conversation_tokens,
     event_ids_named_in,
     finish_tool,
 )
@@ -39,10 +42,15 @@ TOOLS = (
 SEARCH_CALL = '{"tool": "bm25_search", "arguments": {"query": "svc-backup logon"}}'
 
 
-def completion_saying(content: str) -> dict[str, object]:
+def completion_saying(content: str, finish_reason: str | None = None) -> dict[str, object]:
+    """A completion as a server writes it; `finish_reason` is left out when None, as some servers
+    leave it out."""
+    choice: dict[str, object] = {"message": {"role": "assistant", "content": content}}
+    if finish_reason is not None:
+        choice["finish_reason"] = finish_reason
     return {
         "model": "qwen3-8b",
-        "choices": [{"message": {"role": "assistant", "content": content}}],
+        "choices": [choice],
         "usage": {"prompt_tokens": 321, "completion_tokens": 45},
     }
 
@@ -198,16 +206,55 @@ def test_the_server_is_asked_at_the_protocols_settings(
     assert body["stream"] is False
 
 
+@pytest.mark.parametrize(
+    "finish_reason",
+    [pytest.param("stop", id="ended on its own"), pytest.param(None, id="server does not say")],
+)
 def test_the_call_in_the_servers_reply_is_the_next_call(
-    completion_server: CompletionServer,
+    completion_server: CompletionServer, finish_reason: str | None
 ) -> None:
     completion_server.completion = completion_saying(
-        '<think>e2 is the logon.</think>\n{"tool": "finish", "arguments": {"event_ids": "e2"}}'
+        '<think>e2 is the logon.</think>\n{"tool": "finish", "arguments": {"event_ids": "e2"}}',
+        finish_reason,
     )
 
     call = served_agent(completion_server.url).next_call(transcript_after_two_calls())
 
     assert call == ToolCall("finish", {"event_ids": "e2"})
+
+
+def test_a_reply_cut_off_at_the_output_cap_is_unreadable_though_it_holds_a_whole_call(
+    completion_server: CompletionServer,
+) -> None:
+    """A reasoning model cut off mid-thought can hold a finished draft; it is not the call."""
+    completion_server.completion = completion_saying(
+        '<think>Search first.</think>\n{"tool": "finish", "arguments": {"event_ids": "e2"}}',
+        "length",
+    )
+
+    call = served_agent(completion_server.url).next_call(transcript_after_two_calls())
+
+    assert call == ToolCall(
+        UNREADABLE_CALL, {"reply": '{"tool": "finish", "arguments": {"event_ids": "e2"}}'}
+    )
+
+
+def test_what_the_arms_count_is_what_the_server_is_sent(
+    completion_server: CompletionServer,
+) -> None:
+    transcript = transcript_after_two_calls()
+
+    served_agent(completion_server.url).next_call(transcript)
+
+    messages = completion_server.only_request_body()["messages"]
+    assert isinstance(messages, list)
+    sent_characters = sum(len(message["content"]) for message in messages)
+    assert count_conversation_tokens(transcript, len) == sent_characters
+
+
+def test_a_conversation_is_counted_message_by_message() -> None:
+    # The instructions, the question, and a call and its output for each of the two turns.
+    assert count_conversation_tokens(transcript_after_two_calls(), lambda _text: 1) == 6
 
 
 def test_the_model_id_is_the_name_the_server_knows_the_model_by() -> None:
@@ -299,10 +346,41 @@ def test_a_finish_call_listing_its_ids_as_a_json_array_still_names_each_id() -> 
     assert event_ids_named_in(call.arguments["event_ids"]) == ("e1", "e2")
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        pytest.param("[fox/vpn/auth.log:12], [fox/vpn/auth.log:13]", id="bracketed as shown"),
+        pytest.param("['fox/vpn/auth.log:12', 'fox/vpn/auth.log:13']", id="a python list"),
+        pytest.param('"fox/vpn/auth.log:12" `fox/vpn/auth.log:13`', id="quoted"),
+        pytest.param(
+            "fox/vpn/auth.log:12, [fox/vpn/auth.log:13] []", id="mixed, and an empty pair"
+        ),
+    ],
+)
+def test_finish_ids_are_read_without_the_brackets_or_quotes_around_them(named: str) -> None:
+    assert event_ids_named_in(named) == ("fox/vpn/auth.log:12", "fox/vpn/auth.log:13")
+
+
 def test_an_unreadable_reply_is_kept_without_its_reasoning_block() -> None:
     call = read_call("<think>" + "x" * 900 + "</think>I think the answer is e1")
 
     assert call == ToolCall(UNREADABLE_CALL, {"reply": "I think the answer is e1"})
+
+
+DRAFT = '<think>Maybe {"tool": "finish", "arguments": {"event_ids": "e2"}} or'
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(DRAFT, id="never closed"),
+        pytest.param("<think>Search first.</think>\n" + DRAFT, id="the second never closed"),
+    ],
+)
+def test_a_draft_call_inside_an_unclosed_reasoning_block_is_not_read(reply: str) -> None:
+    """Cut off before its call, whatever a server says about why it stopped. The closed block is
+    removed from what is kept, as for any unreadable reply."""
+    assert read_call(reply) == ToolCall(UNREADABLE_CALL, {"reply": DRAFT})
 
 
 def test_a_true_argument_is_the_json_spelling() -> None:

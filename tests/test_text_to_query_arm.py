@@ -10,24 +10,34 @@ e5 09:04 vpn mbrown   VPN LOGIN mbrown
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
+from bakeoff.adapters.sweep_plan_file import read_sweep_plan
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.adapters.text_to_query_arm import (
     ARM_ID,
     PROBE_TOOL,
     RUN_TOOL,
     SCHEMA_TOOL,
+    TOOLS,
     TextToQueryArm,
 )
 from bakeoff.application.arm_registry import ArmDependencies, is_registered
-from bakeoff.domain.agents import FINISH_TOOL, ToolCall
+from bakeoff.domain.agents import (
+    AGENT_PROMPT_ID,
+    FINISH_TOOL,
+    ToolCall,
+    ToolSpecification,
+    count_conversation_tokens,
+)
 from bakeoff.domain.errors import IndexBuildError, InvalidConfigurationError
 from bakeoff.domain.events import CorpusSlice
+from bakeoff.domain.hashing import canonical_digest
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.rendering import RenderProfile, render_event
 from event_builders import make_event
@@ -68,9 +78,19 @@ SLICE = CorpusSlice(
 )
 QUERY = replace(make_query("PL-1"), text="when did bpotter use the vpn")
 EVERY_EVENT_BY_TIME = "SELECT event_id FROM events ORDER BY timestamp_utc"
+OPTIONS: Mapping[str, ProtocolValue] = {
+    "agent_model": "fake-agent",
+    "agent_prompt": AGENT_PROMPT_ID,
+    "context_window_tokens": 32768,
+    "generator_model": "fake-word-tokeniser",
+}
 
 
-def new_arm(protocol: ProtocolConstants, agent: FakeAgentModel) -> TextToQueryArm:
+def new_arm(
+    protocol: ProtocolConstants,
+    agent: FakeAgentModel,
+    options: Mapping[str, ProtocolValue] = OPTIONS,
+) -> TextToQueryArm:
     store = InMemoryEventStore()
     store.write(SLICE, EVENTS)
     return TextToQueryArm(
@@ -85,14 +105,23 @@ def new_arm(protocol: ProtocolConstants, agent: FakeAgentModel) -> TextToQueryAr
             new_token_counter=FakeTokenCounter,
             new_agent_model=agent,
         ),
-        {},
+        options,
     )
 
 
-def indexed_arm(protocol: ProtocolConstants, agent: FakeAgentModel) -> TextToQueryArm:
-    arm = new_arm(protocol, agent)
+def indexed_arm(
+    protocol: ProtocolConstants,
+    agent: FakeAgentModel,
+    options: Mapping[str, ProtocolValue] = OPTIONS,
+) -> TextToQueryArm:
+    arm = new_arm(protocol, agent, options)
     arm.index(SLICE)
     return arm
+
+
+def window_leaving(protocol: ProtocolConstants, conversation_tokens: int) -> int:
+    """The window whose room for the conversation, once the reply is reserved, is exactly this."""
+    return conversation_tokens + protocol.require_integer("generator.max_output_tokens")
 
 
 def answer_to(protocol: ProtocolConstants, call: ToolCall) -> str:
@@ -124,6 +153,30 @@ def finish(sql: str) -> ToolCall:
 
 def test_the_arm_is_registered() -> None:
     assert is_registered(ARM_ID)
+
+
+def test_the_tools_are_worded_as_agent_prompt_v1() -> None:
+    """A wording change fails here: it is a new AGENT_PROMPT_ID, and a new plan with it."""
+    assert AGENT_PROMPT_ID == "agent-prompt-v1"
+    assert (
+        ToolSpecification(SCHEMA_TOOL, "Show the events table's columns and a few rows.", {}),
+        ToolSpecification(
+            PROBE_TOOL,
+            "List the distinct values of one column that contain a term, ignoring case.",
+            {"column": "a column of the table", "term": "the text to look for"},
+        ),
+        ToolSpecification(
+            RUN_TOOL,
+            "Run one SELECT on the events table; returns how many rows it found and the first "
+            "ones.",
+            {"sql": "one DuckDB SELECT statement"},
+        ),
+        ToolSpecification(
+            FINISH_TOOL,
+            "End the search and hand over what answers the question.",
+            {"sql": "the final SELECT; it must return the event_id column"},
+        ),
+    ) == TOOLS
 
 
 def test_the_schema_tool_shows_the_column_types_and_three_rows_and_no_label(
@@ -412,3 +465,117 @@ def test_a_query_stopped_by_the_timeout_says_so(protocol: ProtocolConstants) -> 
     output = answer_to(limited, run_sql("SELECT count(*) FROM range(100000000000)"))
 
     assert output == "The query ran past 1 s and was stopped."
+
+
+def test_a_window_with_no_room_for_the_conversation_stops_before_the_agent_is_asked(
+    protocol: ProtocolConstants,
+) -> None:
+    agent = FakeAgentModel([finish(EVERY_EVENT_BY_TIME)])
+    options = dict(OPTIONS) | {"context_window_tokens": window_leaving(protocol, 1)}
+    arm = indexed_arm(protocol, agent, options)
+
+    result = arm.retrieve(QUERY, depth=10)
+
+    # As if the budget had run out before any query returned an event_id: nothing to hand over.
+    assert agent.transcripts == []
+    assert result.ranked_event_ids == ()
+    assert arm.has_run_out_of_window_by_query_id == {"PL-1": True}
+
+
+def test_a_conversation_exactly_filling_the_window_is_sent_and_one_past_it_is_not(
+    protocol: ProtocolConstants,
+) -> None:
+    unlimited = FakeAgentModel([finish(EVERY_EVENT_BY_TIME)])
+    indexed_arm(protocol, unlimited).retrieve(QUERY, depth=10)
+    first_conversation_tokens = count_conversation_tokens(
+        unlimited.transcripts[0], FakeTokenCounter().count
+    )
+    agent = FakeAgentModel(
+        [
+            run_sql("SELECT event_id FROM events WHERE user_name = 'bpotter' ORDER BY 1"),
+            finish(EVERY_EVENT_BY_TIME),
+        ]
+    )
+    options = dict(OPTIONS) | {
+        "context_window_tokens": window_leaving(protocol, first_conversation_tokens)
+    }
+    arm = indexed_arm(protocol, agent, options)
+
+    result = arm.retrieve(QUERY, depth=10)
+
+    # The first call fits exactly; with its output in the conversation the finish would not, so
+    # what the bpotter query returned is handed over, as if the budget had run out.
+    assert len(agent.transcripts) == 1
+    assert result.ranked_event_ids == ("e1", "e3")
+    assert arm.has_run_out_of_window_by_query_id == {"PL-1": True}
+
+
+def test_an_agent_that_finishes_did_not_run_out_of_window(protocol: ProtocolConstants) -> None:
+    arm = indexed_arm(protocol, FakeAgentModel([finish(EVERY_EVENT_BY_TIME)]))
+
+    arm.retrieve(QUERY, depth=10)
+
+    assert arm.has_run_out_of_window_by_query_id == {"PL-1": False}
+
+
+def test_the_config_hash_names_the_agent_prompt(protocol: ProtocolConstants) -> None:
+    arm = indexed_arm(protocol, FakeAgentModel([finish(EVERY_EVENT_BY_TIME)]))
+
+    result = arm.retrieve(QUERY, depth=10)
+
+    assert (
+        result.config_hash
+        == canonical_digest(
+            {"arm_id": ARM_ID, "agent_prompt": "agent-prompt-v1", "options": OPTIONS}
+        )[:12]
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "refusal"),
+    [
+        pytest.param(
+            dict(OPTIONS) | {"agent_prompt": "agent-prompt-v0"},
+            "a5_text_to_query.agent_prompt is 'agent-prompt-v0'",
+            id="other wording",
+        ),
+        pytest.param(
+            {name: value for name, value in OPTIONS.items() if name != "agent_prompt"},
+            "a5_text_to_query.agent_prompt is None",
+            id="no prompt named",
+        ),
+        pytest.param(
+            {name: value for name, value in OPTIONS.items() if name != "context_window_tokens"},
+            "a5_text_to_query.context_window_tokens is None, not a positive count",
+            id="no window",
+        ),
+        pytest.param(
+            dict(OPTIONS) | {"context_window_tokens": 4000},
+            "a context window of 4000 leaves nothing for the conversation",
+            id="window all reply",
+        ),
+    ],
+)
+def test_options_this_arm_cannot_run_under_are_refused_by_name(
+    protocol: ProtocolConstants, options: Mapping[str, ProtocolValue], refusal: str
+) -> None:
+    with pytest.raises(InvalidConfigurationError, match=refusal):
+        new_arm(protocol, FakeAgentModel(), options)
+
+
+def test_every_plan_running_the_agent_gives_it_what_it_needs(
+    protocol: ProtocolConstants, config_directory: Path
+) -> None:
+    options_in_plans = [
+        options
+        for plan_path in sorted((config_directory / "sweeps").glob("*.toml"))
+        for arm in read_sweep_plan(plan_path).arms
+        if arm.arm_id == ARM_ID
+        for options in arm.options_to_try
+    ]
+
+    assert options_in_plans
+    for options in options_in_plans:
+        assert options["agent_prompt"] == AGENT_PROMPT_ID
+        assert options["generator_model"] == "Qwen/Qwen3-8B"
+        new_arm(protocol, FakeAgentModel(), options)
