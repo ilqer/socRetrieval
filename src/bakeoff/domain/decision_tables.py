@@ -42,6 +42,7 @@ SHORTCUT_CHECK_METRIC_NAME = "recall_at_10"
 class's primary metric: the check asks whether the gold events can be found without retrieving,
 not how well the class's own ranking metric orders them."""
 
+_ORACLE_ARM_PREFIX = "c0_"
 _SHORTCUT_ARM_PREFIX = "c3_"
 _FLAG_RATIO_PATH_PREFIX = "shortcut_check."
 _FLAG_RATIO_PATH_SUFFIX = "_flag_ratio"
@@ -102,12 +103,11 @@ class ArmInCell:
 
     @property
     def is_control(self) -> bool:
-        """C0 to C3 are controls and A0 to A6 are retrieval arms (ARCHITECTURE section 1)."""
-        return self.arm_id.startswith("c")
+        return is_control_arm_id(self.arm_id)
 
     @property
     def is_oracle(self) -> bool:
-        return self.arm_id.startswith("c0_")
+        return is_oracle_arm_id(self.arm_id)
 
     @property
     def is_shortcut(self) -> bool:
@@ -236,6 +236,16 @@ class CellReport:
     @property
     def is_shortcut_solvable(self) -> bool:
         return any(check.flags_the_class for check in self.shortcut_checks)
+
+
+def is_control_arm_id(arm_id: str) -> bool:
+    """C0 to C3 are controls and A0 to A6 are arms (ARCHITECTURE section 1): controls sit beside a
+    cell's decision and never compete in it, in mode R and mode E alike."""
+    return arm_id.startswith("c")
+
+
+def is_oracle_arm_id(arm_id: str) -> bool:
+    return arm_id.startswith(_ORACLE_ARM_PREFIX)
 
 
 def metric_scale_of(metric_name: str) -> MetricScale:

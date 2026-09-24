@@ -2,13 +2,15 @@
 
 A reader who stops after the decision table should still see which cells cannot carry a claim, so
 the underpowered and shortcut marks sit on the decision table itself, not only in the cell tables.
+The mode-E tables (`markdown_verdict_tables`) lay out their decision table, state a decision and
+print an MDD with the public functions here, so the two read alike.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
-from bakeoff.domain.cell_decisions import ArmComparison, TieBreak
+from bakeoff.domain.cell_decisions import ArmComparison, CellDecision, TieBreak
 from bakeoff.domain.decision_tables import (
     SHORTCUT_CHECK_METRIC_NAME,
     ArmInCell,
@@ -51,10 +53,12 @@ def render_decision_tables(
     return "\n".join(lines) + "\n"
 
 
-def _decision_table(reports: Sequence[CellReport]) -> list[str]:
-    rung_sizes = sorted({report.evidence.rung_size for report in reports})
-    corpus_ids = sorted({report.evidence.corpus_id for report in reports})
-    lines = ["## Decision table", ""]
+def render_decision_grid(text_by_cell: Mapping[tuple[str, QueryClass, int], str]) -> list[str]:
+    """One table per corpus, keyed by (corpus, class, rung): a row per class in class order and a
+    column per rung any cell was measured at, so a class missing at a rung reads "not measured"."""
+    rung_sizes = sorted({rung_size for _, _, rung_size in text_by_cell})
+    corpus_ids = sorted({corpus_id for corpus_id, _, _ in text_by_cell})
+    lines: list[str] = []
     for corpus_id in corpus_ids:
         if len(corpus_ids) > 1:
             lines += [f"### {corpus_id}", ""]
@@ -64,40 +68,62 @@ def _decision_table(reports: Sequence[CellReport]) -> list[str]:
         ]
         for query_class in QueryClass:
             by_rung = {
-                report.evidence.rung_size: report
-                for report in reports
-                if report.evidence.corpus_id == corpus_id
-                and report.evidence.query_class is query_class
+                rung_size: text
+                for (cell_corpus_id, cell_class, rung_size), text in text_by_cell.items()
+                if cell_corpus_id == corpus_id and cell_class is query_class
             }
             if not by_rung:
                 continue
-            cells = [
-                _decision_cell(by_rung[rung]) if rung in by_rung else "not measured"
-                for rung in rung_sizes
-            ]
+            cells = [by_rung.get(rung, "not measured") for rung in rung_sizes]
             lines.append(f"| {query_class.value} | " + " | ".join(cells) + " |")
         lines.append("")
-    lines += [
+    return lines
+
+
+def describe_decision(decision: CellDecision) -> str:
+    """The winner in bold, or the tied set in the order its tie-break put it, and why."""
+    if decision.winning_arm_id is not None:
+        return f"**{decision.winning_arm_id}**"
+    reason = _tie_break_reason(decision.tie_break)
+    return f"tied: {', '.join(decision.tied_arm_ids)}" + (f" ({reason})" if reason else "")
+
+
+def format_minimum_detectable_difference(difference: float | None, seed_count: int) -> str:
+    """Never 0.000: an MDD with no spread behind it is not estimable, and one that rounds to zero
+    at three places is still larger than zero."""
+    if difference is None:
+        return f"not estimable (no spread across {seed_count} seeds)"
+    printed = f"{difference:.3f}"
+    return "< 0.001" if printed == "0.000" else printed
+
+
+def _decision_table(reports: Sequence[CellReport]) -> list[str]:
+    return [
+        "## Decision table",
+        "",
+        *render_decision_grid(
+            {
+                (
+                    report.evidence.corpus_id,
+                    report.evidence.query_class,
+                    report.evidence.rung_size,
+                ): _decision_cell(report)
+                for report in reports
+            }
+        ),
         f"{UNDERPOWERED_MARK} underpowered: the class has fewer independent seeds at this rung "
         "than the protocol's floor; the cell section gives its MDD. "
         f"{SHORTCUT_MARK} shortcut-solvable: a C3 shortcut reaches its protocol flag ratio of the "
         f"best retrieval arm's `{SHORTCUT_CHECK_METRIC_NAME}` (protocol 4.3, S1 and S2); the cell "
         "section names the shortcut and the ratio.",
     ]
-    return lines
 
 
 def _decision_cell(report: CellReport) -> str:
-    decision = report.decision
-    if decision.winning_arm_id is not None:
-        text = f"**{decision.winning_arm_id}**"
-    else:
-        reason = _tie_break_reason(decision.tie_break)
-        text = f"tied: {', '.join(decision.tied_arm_ids)}" + (f" ({reason})" if reason else "")
     marks = (UNDERPOWERED_MARK if report.is_underpowered else "") + (
         SHORTCUT_MARK if report.is_shortcut_solvable else ""
     )
-    return text + (f" {marks}" if marks else "")
+    return describe_decision(report.decision) + (f" {marks}" if marks else "")
 
 
 def _tie_break_reason(tie_break: TieBreak) -> str:
@@ -155,13 +181,9 @@ def _cell_section(report: CellReport, settings: SignificanceSettings) -> list[st
 
 
 def _minimum_detectable_difference(report: CellReport) -> str:
-    """Never 0.000: an MDD with no spread behind it is not estimable, and one that rounds to zero
-    at three places is still larger than zero."""
-    difference = report.minimum_detectable_difference
-    if difference is None:
-        return f"not estimable (no spread across {report.reporting_seed_count} seeds)"
-    printed = f"{difference:.3f}"
-    return "< 0.001" if printed == "0.000" else printed
+    return format_minimum_detectable_difference(
+        report.minimum_detectable_difference, report.reporting_seed_count
+    )
 
 
 def _underpowered_statement(report: CellReport) -> str:
