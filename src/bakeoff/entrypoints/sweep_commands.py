@@ -19,9 +19,7 @@ import json
 import sys
 from pathlib import Path
 
-from bakeoff import __version__
 from bakeoff.adapters.closed_selection_file import read_closed_selection
-from bakeoff.adapters.environment import resolve_data_root
 from bakeoff.adapters.parquet_result_sink import ParquetResultSink
 from bakeoff.adapters.query_split_file import read_query_split
 from bakeoff.adapters.sweep_plan_file import read_sweep_plan
@@ -29,7 +27,6 @@ from bakeoff.adapters.sweep_progress_file import SweepProgressFile
 from bakeoff.application.retrieval_sweep import RetrievalSweep, SweepDependencies
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.retrieval_scoring import RankedListScorer
-from bakeoff.domain.run_manifest import RunManifest
 from bakeoff.domain.sweep_plan import ClosedSelection, SweepPlan
 from bakeoff.entrypoints.compose import Composition, arm_dependencies
 from bakeoff.entrypoints.corpus_commands import (
@@ -39,8 +36,8 @@ from bakeoff.entrypoints.corpus_commands import (
     plan_corpus_work,
     stored_slices,
 )
-
-RUNS_DIRECTORY_NAME = "runs"
+from bakeoff.entrypoints.run_outputs import run_manifest_of, runs_root_of
+from bakeoff.entrypoints.verdict_commands import register_verdict_command
 
 
 def register_sweep_commands(
@@ -73,6 +70,7 @@ def register_sweep_commands(
     sweep.add_argument("--runs-root", type=Path, default=None, help="default: <data-root>/runs")
     sweep.add_argument("--json", action="store_true", help="emit machine-readable output")
     sweep.set_defaults(run=_sweep)
+    register_verdict_command(actions)
 
 
 def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
@@ -92,8 +90,8 @@ def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
             "run sweep needs --queries; a sweep with no ground truth measures nothing"
         )
 
-    manifest = _run_manifest(composition, plan)
-    runs_root = _runs_root(arguments)
+    manifest = run_manifest_of(composition, plan)
+    runs_root = runs_root_of(arguments)
     progress = SweepProgressFile(runs_root, manifest.run_id, composition.clock, sys.stderr)
     print(f"progress trail: {progress.path}", file=sys.stderr, flush=True)
     sweep = RetrievalSweep(
@@ -120,30 +118,6 @@ def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
         sweep.report(plan, selection)
     _print_selection(selection, plan, reported=arguments.report, as_json=arguments.json)
     return 0
-
-
-def _runs_root(arguments: argparse.Namespace) -> Path:
-    runs_root: Path = arguments.runs_root or (
-        resolve_data_root(arguments.data_root) / RUNS_DIRECTORY_NAME
-    )
-    runs_root.mkdir(exist_ok=True)
-    return runs_root
-
-
-def _run_manifest(composition: Composition, plan: SweepPlan) -> RunManifest:
-    started_at_utc = composition.clock.now_utc()
-    reference = composition.reference_run
-    return RunManifest(
-        run_id=started_at_utc.strftime("run-%Y%m%dT%H%M%SZ"),
-        config_hash=reference.config_hash,
-        protocol_version=composition.protocol.version,
-        corpus_manifest_hash=reference.corpus_manifest_hash,
-        code_revision=__version__,
-        lockfile_hash=reference.lockfile_hash,
-        hardware_profile=reference.hardware_profile,
-        started_at_utc=started_at_utc,
-        swept_configuration_count_by_arm_id=plan.swept_configuration_count_by_arm_id,
-    )
 
 
 def _print_selection(

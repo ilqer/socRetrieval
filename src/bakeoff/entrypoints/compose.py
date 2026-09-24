@@ -28,6 +28,8 @@ from bakeoff.adapters.drain3_template_miner import Drain3Options, Drain3Template
 from bakeoff.adapters.environment import hardware_profile, short_file_digest
 from bakeoff.adapters.fixture_corpus_loader import FixtureCorpusLoader
 from bakeoff.adapters.huggingface_tokeniser import HuggingFaceTokenCounter
+from bakeoff.adapters.local_server_generator import LocalServerGenerator, LocalServerOptions
+from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator
 from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.protocol_file import load_protocol_constants
@@ -45,6 +47,7 @@ from bakeoff.application.ports import (
     CorpusLoader,
     EmbeddingModel,
     EventStore,
+    Generator,
     LexicalIndex,
     Reranker,
     TemplateMiner,
@@ -61,6 +64,9 @@ LOCKFILE_NAME = "uv.lock"
 REFERENCE_ARM_ID = "reference"
 FIXTURE_CORPUS_ID = "fixture"
 TEMPLATE_MINING_CHOICES = ("drain3", "none")
+LOCAL_SERVER = "local-server"
+MANUAL_TRANSCRIPT = "manual-transcript"
+GENERATOR_CHOICES = (LOCAL_SERVER, MANUAL_TRANSCRIPT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,4 +288,52 @@ def template_miner(choice: str, protocol: ProtocolConstants) -> TemplateMiner:
         return NoOpTemplateMiner()
     raise InvalidConfigurationError(
         f"template mining must be one of {list(TEMPLATE_MINING_CHOICES)}, got {choice!r}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratorChoice:
+    """What the command line says about the generator; `new_generator` turns it into one."""
+
+    kind: str
+    model: str
+    """The name the local server serves, or the hosted model and date for a manual transcript."""
+    server_url: str
+    request_timeout_seconds: float
+    transcript_directory: Path | None
+    cases_per_batch: int
+
+
+def new_token_counter(model_id: str) -> TokenCounter:
+    """The generator's own tokeniser, named by the run (`HuggingFaceTokenCounter`)."""
+    return HuggingFaceTokenCounter(model_id=model_id)
+
+
+def new_generator(
+    composition: Composition, choice: GeneratorChoice, token_counter: TokenCounter
+) -> Generator:
+    """The one place that knows which class answers for each generator choice."""
+    protocol = composition.protocol
+    if choice.kind == LOCAL_SERVER:
+        return LocalServerGenerator(
+            LocalServerOptions(
+                base_url=choice.server_url,
+                model=choice.model,
+                temperature=protocol.require_decimal("generator.temperature"),
+                max_output_tokens=protocol.require_integer("generator.max_output_tokens"),
+                timeout_seconds=choice.request_timeout_seconds,
+            ),
+            composition.clock,
+        )
+    if choice.kind == MANUAL_TRANSCRIPT:
+        if choice.transcript_directory is None:
+            raise InvalidConfigurationError(
+                "a manual transcript needs --transcript-directory: the prompts are written there "
+                "and the replies are read from there"
+            )
+        return ManualTranscriptGenerator(
+            choice.transcript_directory, choice.cases_per_batch, choice.model, token_counter
+        )
+    raise InvalidConfigurationError(
+        f"no generator {choice.kind!r}; choose from {GENERATOR_CHOICES}"
     )
