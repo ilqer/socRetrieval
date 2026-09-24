@@ -21,6 +21,7 @@ from bakeoff.domain.significance import (
     compare_paired_arms,
     exact_mcnemar_p_value,
     holm_bonferroni_significance,
+    mean_over_seed_clusters,
     minimum_detectable_difference,
     paired_bootstrap_interval,
 )
@@ -323,6 +324,73 @@ def test_a_minimum_detectable_difference_needs_two_seeds_to_have_a_spread() -> N
 
     with pytest.raises(InvalidConfigurationError, match="two seed clusters"):
         minimum_detectable_difference(cell, "a1_bm25", "a2_dense", SETTINGS)
+
+
+def test_two_arms_that_never_differ_leave_the_minimum_detectable_difference_unestimated() -> None:
+    """Every per-cluster difference is 0, so the sample SD is 0 and the formula would claim this
+    cell resolves any difference at all. It resolves nothing: it measured no spread."""
+    cell = cell_of(
+        MetricScale.BINARY,
+        {
+            "a1_bm25": {"q1": 1.0, "q2": 0.0, "q3": 1.0},
+            "a2_dense": {"q1": 1.0, "q2": 0.0, "q3": 1.0},
+        },
+    )
+
+    assert minimum_detectable_difference(cell, "a1_bm25", "a2_dense", SETTINGS) is None
+
+
+def test_a_difference_equal_on_every_seed_leaves_no_minimum_detectable_difference() -> None:
+    # 0.6 - 0.5, 0.8 - 0.7 and 0.3 - 0.2 are each 0.1 on paper and three different floats in the
+    # machine (0.09999999999999998, 0.10000000000000009, 0.09999999999999998). Their sample SD is
+    # about 6e-17, which is rounding, not spread: read literally it would print an MDD of 0.000.
+    cell = cell_of(
+        MetricScale.CONTINUOUS,
+        {
+            "a1_bm25": {"q1": 0.6, "q2": 0.8, "q3": 0.3},
+            "a2_dense": {"q1": 0.5, "q2": 0.7, "q3": 0.2},
+        },
+    )
+
+    assert minimum_detectable_difference(cell, "a1_bm25", "a2_dense", SETTINGS) is None
+
+
+def test_the_mean_over_seed_clusters_counts_a_seed_and_its_paraphrases_once() -> None:
+    # Cluster s1 holds q1a and q1b (0.9 and 0.7, so 0.8 as one seed); s2 holds q2 alone (0.2).
+    # Over seeds: (0.8 + 0.2) / 2 = 0.5. Over queries it would be (0.9 + 0.7 + 0.2) / 3 = 0.6.
+    assert mean_over_seed_clusters(
+        {"q1a": 0.9, "q1b": 0.7, "q2": 0.2}, {"q1a": "s1", "q1b": "s1", "q2": "s2"}
+    ) == pytest.approx(0.5)
+
+
+def test_the_mean_over_seed_clusters_is_what_the_paired_difference_is_a_difference_of() -> None:
+    """The mean difference a paired test reports is exactly one arm's seed mean minus the other's,
+    which is what lets a table print both beside each other without contradicting itself."""
+    clusters = {"q1a": "s1", "q1b": "s1", "q2": "s2", "q3": "s3"}
+    ours = {"q1a": 1.0, "q1b": 1.0, "q2": 0.0, "q3": 0.0}
+    theirs = {"q1a": 0.0, "q1b": 0.0, "q2": 1.0, "q3": 1.0}
+    cell = CellMeasurements(
+        cell_id="ait_lds/POINT_LOOKUP/1000",
+        metric_name="mrr",
+        scale=MetricScale.CONTINUOUS,
+        cluster_id_by_query_id=clusters,
+        per_arm=(
+            PerArmMeasurements(arm_id="a1_bm25", value_by_query_id=ours),
+            PerArmMeasurements(arm_id="a2_dense", value_by_query_id=theirs),
+        ),
+    )
+
+    # Seed means: a1_bm25 (1 + 0 + 0) / 3 = 1/3, a2_dense (0 + 1 + 1) / 3 = 2/3; difference -1/3.
+    test = compare_paired_arms(cell, "a1_bm25", "a2_dense", SETTINGS)
+    assert test.mean_difference == pytest.approx(
+        mean_over_seed_clusters(ours, clusters) - mean_over_seed_clusters(theirs, clusters)
+    )
+    assert test.mean_difference == pytest.approx(-1 / 3)
+
+
+def test_the_mean_over_seed_clusters_of_nothing_is_refused() -> None:
+    with pytest.raises(InvalidConfigurationError, match="no queries"):
+        mean_over_seed_clusters({}, {})
 
 
 def test_the_power_comes_from_the_protocol(protocol: ProtocolConstants) -> None:

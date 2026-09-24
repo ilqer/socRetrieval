@@ -21,7 +21,11 @@ from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, register_arm
 from bakeoff.application.retrieval_sweep import RetrievalSweep, SweepDependencies
-from bakeoff.domain.errors import InvalidConfigurationError, SelectionSplitViolationError
+from bakeoff.domain.errors import (
+    EmptyGoldSetError,
+    InvalidConfigurationError,
+    SelectionSplitViolationError,
+)
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
@@ -34,7 +38,7 @@ from event_builders import make_event
 from fake_embedding_model import FakeEmbeddingModel
 from fake_reranker import FakeReranker
 from fake_token_counter import FakeTokenCounter
-from query_builders import make_query
+from query_builders import equals_predicate, make_query
 
 CORPUS_ID = "fixture"
 RUNG_SIZE = 12
@@ -336,6 +340,93 @@ def test_a_cell_whose_every_query_is_authored_above_its_rung_says_so(
 
     with pytest.raises(InvalidConfigurationError, match="minimum rung"):
         sweep.select(plan_of(0))
+
+
+def queries_with_no_gold_on_the_reporting_side() -> tuple[EvaluationQuery, ...]:
+    """q1 looks for alice, who is on e3. q3 and q4 look for mallory, who is on no event of the
+    rung, so their gold here is empty and the scorer would read both as null queries."""
+    nobody = equals_predicate("user_name", "mallory")
+    return (
+        make_query("q1", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE),
+        make_query("q3", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE, predicate=nobody),
+        make_query("q4", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE, predicate=nobody),
+    )
+
+
+def test_a_cell_with_no_answerable_query_on_the_split_read_is_refused_before_measuring(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    # Every recall-shaped mean of such a cell is a mean of nothing: the table would carry a row
+    # of zeros beside an empty per-query table that no paired test can read, and DuckDB refuses
+    # to write the empty table only at commit, after every other cell has been measured.
+    sink = InMemoryResultSink()
+    split = QuerySplit(
+        seed=1,
+        tuning_share=0.5,
+        roles={"q1": SplitRole.TUNING, "q3": SplitRole.REPORTING, "q4": SplitRole.REPORTING},
+    )
+    sweep = RetrievalSweep(
+        replace(
+            dependencies_of(composition, split, sink),
+            queries=queries_with_no_gold_on_the_reporting_side(),
+        )
+    )
+    plan = plan_of(0, 2)
+    selection = sweep.select(plan)
+
+    with pytest.raises(EmptyGoldSetError, match=r"fixture/POINT_LOOKUP/12.*\['q3', 'q4'\]"):
+        sweep.report(plan, selection)
+
+    assert not {"q3", "q4"} & arms_built.queries_asked_for
+    assert sink.table_names == ()
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_tuning_side_with_no_answerable_query_is_refused_too(composition: Composition) -> None:
+    """Selecting on nothing but null queries would choose on a score of zero for everyone."""
+    split = QuerySplit(
+        seed=1,
+        tuning_share=0.5,
+        roles={"q1": SplitRole.REPORTING, "q3": SplitRole.TUNING, "q4": SplitRole.TUNING},
+    )
+    sweep = RetrievalSweep(
+        replace(
+            dependencies_of(composition, split, InMemoryResultSink()),
+            queries=queries_with_no_gold_on_the_reporting_side(),
+        )
+    )
+
+    with pytest.raises(EmptyGoldSetError, match="tuning"):
+        sweep.select(plan_of(0))
+
+
+def test_a_cell_that_cannot_be_measured_is_refused_before_any_other_cell_is_measured(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    # The plan's first cell (a point lookup for alice, on e3) can be measured; its second (a chain
+    # whose seed run labels no event of this rung) cannot. Every cell is built before any is
+    # measured, so a sweep hours long does not reach its last cell to find it has nothing to read.
+    split = QuerySplit(
+        seed=1, tuning_share=1.0, roles={"q1": SplitRole.TUNING, "c1": SplitRole.TUNING}
+    )
+    queries = (
+        make_query("q1", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE),
+        make_query("c1", QueryClass.CHAIN, corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE),
+    )
+    sweep = RetrievalSweep(
+        replace(dependencies_of(composition, split, InMemoryResultSink()), queries=queries)
+    )
+    plan = SweepPlan(
+        corpus_id=CORPUS_ID,
+        rung_sizes=(RUNG_SIZE,),
+        query_classes=(QueryClass.POINT_LOOKUP, QueryClass.CHAIN),
+        arms=(ArmSweep(arm_id=ARM_ID, options_to_try=({"offset": 0},)),),
+    )
+
+    with pytest.raises(EmptyGoldSetError, match="CHAIN"):
+        sweep.select(plan)
+
+    assert arms_built.in_order == []
 
 
 @pytest.mark.usefixtures("arms_built")

@@ -14,6 +14,7 @@ from bakeoff.adapters.markdown_decision_tables import render_decision_tables
 from bakeoff.adapters.query_record import read_query_file
 from bakeoff.adapters.run_results_files import read_recorded_cells
 from bakeoff.application.decision_tables import build_cell_reports
+from bakeoff.domain.decision_tables import CellReport
 from bakeoff.domain.significance import SignificanceSettings
 from bakeoff.entrypoints.compose import Composition
 
@@ -31,7 +32,10 @@ def register_report_commands(
         type=Path,
         action="append",
         required=True,
-        help="a committed run; repeat it for runs that cover other cells",
+        help=(
+            "a committed run; repeat it for runs that cover other cells. Runs sharing a cell must "
+            "share their manifest's held-constant settings"
+        ),
     )
     tables.add_argument("--queries", type=Path, required=True, help="the ground-truth JSONL file")
     tables.add_argument("--output", type=Path, required=True, help="the Markdown file to write")
@@ -56,10 +60,18 @@ def _tables(composition: Composition, arguments: argparse.Namespace) -> int:
         decision = report.decision
         verdict = decision.winning_arm_id or f"tied {', '.join(decision.tied_arm_ids)}"
         power = (
-            f"  underpowered, MDD {report.minimum_detectable_difference:.3f}"
+            f"  underpowered, {_minimum_detectable_difference_summary(report)}"
             if report.is_underpowered
             else ""
         )
-        print(f"{report.evidence.cell_id}  {verdict}{power}")
+        shortcut = "  shortcut-solvable" if report.is_shortcut_solvable else ""
+        print(f"{report.evidence.cell_id}  {verdict}{power}{shortcut}")
     print(f"written: {arguments.output}")
     return 0
+
+
+def _minimum_detectable_difference_summary(report: CellReport) -> str:
+    difference = report.minimum_detectable_difference
+    if difference is None:
+        return f"MDD not estimable (no spread across {report.reporting_seed_count} seeds)"
+    return f"MDD {difference:.3f}"

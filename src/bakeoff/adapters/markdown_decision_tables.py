@@ -9,7 +9,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from bakeoff.domain.cell_decisions import ArmComparison, TieBreak
-from bakeoff.domain.decision_tables import ArmInCell, CellReport
+from bakeoff.domain.decision_tables import (
+    SHORTCUT_CHECK_METRIC_NAME,
+    ArmInCell,
+    CellReport,
+    ShortcutCheck,
+)
 from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.significance import SignificanceSettings
 
@@ -35,10 +40,14 @@ def render_decision_tables(
         "minimum detectable difference (MDD) is for the leader against the runner-up, at "
         f"{settings.minimum_detectable_difference_power:.0%} power (protocol 4.4).",
         "",
+        "Means count each seed once, as the paired tests do, so the leader is the arm with the "
+        "highest seed mean and every Δ is the difference of two seed means in its table. The mean "
+        "over queries, as the results table holds it, is shown beside it.",
+        "",
         *_decision_table(reports),
     ]
     for report in reports:
-        lines += ["", *_cell_section(report)]
+        lines += ["", *_cell_section(report, settings)]
     return "\n".join(lines) + "\n"
 
 
@@ -71,7 +80,9 @@ def _decision_table(reports: Sequence[CellReport]) -> list[str]:
     lines += [
         f"{UNDERPOWERED_MARK} underpowered: the class has fewer independent seeds at this rung "
         "than the protocol's floor; the cell section gives its MDD. "
-        f"{SHORTCUT_MARK} a shortcut baseline scores at least as high as the leading arm.",
+        f"{SHORTCUT_MARK} shortcut-solvable: a C3 shortcut reaches its protocol flag ratio of the "
+        f"best retrieval arm's `{SHORTCUT_CHECK_METRIC_NAME}` (protocol 4.3, S1 and S2); the cell "
+        "section names the shortcut and the ratio.",
     ]
     return lines
 
@@ -84,7 +95,7 @@ def _decision_cell(report: CellReport) -> str:
         reason = _tie_break_reason(decision.tie_break)
         text = f"tied: {', '.join(decision.tied_arm_ids)}" + (f" ({reason})" if reason else "")
     marks = (UNDERPOWERED_MARK if report.is_underpowered else "") + (
-        SHORTCUT_MARK if report.does_a_shortcut_reach_the_leader else ""
+        SHORTCUT_MARK if report.is_shortcut_solvable else ""
     )
     return text + (f" {marks}" if marks else "")
 
@@ -98,7 +109,7 @@ def _tie_break_reason(tie_break: TieBreak) -> str:
     }[tie_break]
 
 
-def _cell_section(report: CellReport) -> list[str]:
+def _cell_section(report: CellReport, settings: SignificanceSettings) -> list[str]:
     evidence = report.evidence
     metric = evidence.metric_name
     lines = [
@@ -109,29 +120,30 @@ def _cell_section(report: CellReport) -> list[str]:
         f"{evidence.independent_seed_count} seeds usable at this rung; the protocol's floor is "
         f"{evidence.minimum_seed_count}.",
         "",
-        f"Decision: {_decision_cell(report)}. MDD {report.minimum_detectable_difference:.3f} "
-        f"({report.leader_arm_id} against {report.runner_up_arm_id}).",
+        f"Decision: {_decision_cell(report)}. MDD for {report.leader_arm_id} against "
+        f"{report.runner_up_arm_id}: {_minimum_detectable_difference(report)}.",
     ]
     if report.is_underpowered:
-        lines += [
-            "",
-            f"**Underpowered: minimum detectable difference = "
-            f"{report.minimum_detectable_difference:.3f}.** A true difference smaller than this "
-            "between the two leading arms would usually be reported as a tie.",
-        ]
-    if report.does_a_shortcut_reach_the_leader:
-        lines += [
-            "",
-            f"**Shortcut: {report.best_shortcut_arm_id} scores at least as high as "
-            f"{report.leader_arm_id}.** The class is solvable here without retrieval.",
-        ]
+        lines += ["", _underpowered_statement(report)]
+    if report.shortcut_checks:
+        lines += ["", _shortcut_check_statement(report.shortcut_checks)]
+    for check in report.shortcut_checks:
+        if check.flags_the_class:
+            lines += ["", _shortcut_solvable_statement(check)]
     lines += [
         "",
-        f"| Arm | {metric} | Δ vs leader [95% CI] | Oracle gap | p95 latency (ms) | Build (s) |",
-        "|---|---|---|---|---|---|",
+        f"| Arm | {metric} (per seed) | {metric} (per query) | "
+        f"Δ vs leader [{_confidence_level(settings)} CI] | Oracle gap | p95 latency (ms) | "
+        "Build (s) |",
+        "|---|---|---|---|---|---|---|",
     ]
     arms = sorted(
-        evidence.arms, key=lambda arm: (arm.is_control, -arm.primary_metric_mean, arm.arm_id)
+        evidence.arms,
+        key=lambda arm: (
+            arm.is_control,
+            -report.mean_over_seeds_by_arm_id[arm.arm_id],
+            arm.arm_id,
+        ),
     )
     for arm in arms:
         lines.append(_arm_row(report, arm))
@@ -140,6 +152,59 @@ def _cell_section(report: CellReport) -> list[str]:
         "`*` significant after Holm-Bonferroni within the cell. Controls are marked (control).",
     ]
     return lines
+
+
+def _minimum_detectable_difference(report: CellReport) -> str:
+    """Never 0.000: an MDD with no spread behind it is not estimable, and one that rounds to zero
+    at three places is still larger than zero."""
+    difference = report.minimum_detectable_difference
+    if difference is None:
+        return f"not estimable (no spread across {report.reporting_seed_count} seeds)"
+    printed = f"{difference:.3f}"
+    return "< 0.001" if printed == "0.000" else printed
+
+
+def _underpowered_statement(report: CellReport) -> str:
+    if report.minimum_detectable_difference is None:
+        return (
+            "**Underpowered: minimum detectable difference "
+            f"{_minimum_detectable_difference(report)}.** The two leading arms differ by the same "
+            "amount on every seed, so this cell cannot say how large a difference it would miss."
+        )
+    printed = _minimum_detectable_difference(report)
+    relation = printed if printed.startswith("<") else f"= {printed}"
+    return (
+        f"**Underpowered: minimum detectable difference {relation}.** A true difference smaller "
+        "than this between the two leading arms would usually be reported as a tie."
+    )
+
+
+def _shortcut_check_statement(checks: Sequence[ShortcutCheck]) -> str:
+    first = checks[0]
+    measured = "; ".join(
+        f"{check.shortcut_arm_id} {check.shortcut_recall_at_10:.3f} (flags at "
+        f"{check.flag_threshold:.3f}, `{check.rule.protocol_path}` = {check.rule.flag_ratio:g})"
+        for check in checks
+    )
+    return (
+        f"Shortcut check (protocol 4.3) on `{SHORTCUT_CHECK_METRIC_NAME}`, against the best "
+        f"retrieval arm {first.best_arm_id} at {first.best_arm_recall_at_10:.3f}: {measured}."
+    )
+
+
+def _shortcut_solvable_statement(check: ShortcutCheck) -> str:
+    return (
+        f"**Shortcut-solvable: {check.shortcut_arm_id} reaches {SHORTCUT_CHECK_METRIC_NAME} "
+        f"{check.shortcut_recall_at_10:.3f}, at least {check.rule.flag_ratio:.0%} of "
+        f"{check.best_arm_id}'s {check.best_arm_recall_at_10:.3f} "
+        f"(`{check.rule.protocol_path}` = {check.rule.flag_ratio:g}).** The class can be "
+        "answered here without retrieval."
+    )
+
+
+def _confidence_level(settings: SignificanceSettings) -> str:
+    """The interval's level from the protocol's alpha: 0.05 prints 95%, 0.025 prints 97.5%."""
+    return f"{(1.0 - settings.alpha) * 100:g}%"
 
 
 def _arm_row(report: CellReport, arm: ArmInCell) -> str:
@@ -154,7 +219,8 @@ def _arm_row(report: CellReport, arm: ArmInCell) -> str:
         )
     gap = report.oracle_gap_by_arm_id.get(arm.arm_id)
     return (
-        f"| {name} | {arm.primary_metric_mean:.3f} | {against_leader} | "
+        f"| {name} | {report.mean_over_seeds_by_arm_id[arm.arm_id]:.3f} | "
+        f"{arm.primary_metric_mean_over_queries:.3f} | {against_leader} | "
         f"{'—' if gap is None else f'{gap:.3f}'} | {arm.p95_latency_ms:,.0f} | "
         f"{arm.index_build_seconds:,.0f} |"
     )
