@@ -296,6 +296,11 @@ value = 100
 status = "frozen"
 source = "§4.1 · every arm except A0, A5 and A6 emits a top-100 ranked list of event ids"
 
+[evidence.arms_without_ranked_list]
+value = ["a0_long_context", "a5_text_to_query", "a6_agent_bm25"]
+status = "frozen"
+source = "§4.1 · A0, A5 and A6 have no ranked list and are scored in mode E only; each tries one configuration, so mode E needs no selection for them. Named here so that no other arm can skip its selection by being planned with one option (added 2026-09-24)"
+
 # ---------------------------------------------------------------------------------------------
 # Template mining (Drain3) — shared preprocessing, and an ablation in its own right
 # ---------------------------------------------------------------------------------------------
