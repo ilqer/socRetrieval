@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
@@ -16,9 +17,10 @@ import duckdb
 import pyarrow as pa
 
 from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWrittenError
-from bakeoff.domain.metrics import RetrievalMetrics, VerdictMetrics
+from bakeoff.domain.metrics import QueryOutcome, RetrievalMetrics, VerdictMetrics
 from bakeoff.domain.result_rows import (
     ResultCell,
+    query_outcome_rows,
     results_table_name,
     retrieval_result_row,
     verdict_result_row,
@@ -29,6 +31,7 @@ from bakeoff.domain.run_manifest import RunManifest
 MANIFEST_NAME = "manifest.json"
 RETRIEVAL_DIRECTORY = "retrieval"
 VERDICT_DIRECTORY = "verdict"
+PER_QUERY_DIRECTORY = "per_query"
 
 
 class ParquetResultSink:
@@ -39,6 +42,7 @@ class ParquetResultSink:
         self._manifest = manifest
         self._rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
         self._verdict_rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
+        self._query_outcome_rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
 
     def record_retrieval(
         self, run_configuration: RunConfiguration, metrics: RetrievalMetrics
@@ -51,6 +55,13 @@ class ParquetResultSink:
         table = results_table_name(run_configuration)
         row = dict(verdict_result_row(run_configuration, metrics))
         self._verdict_rows_by_table.setdefault(table, []).append(row)
+
+    def record_query_outcomes(
+        self, run_configuration: RunConfiguration, outcomes: Sequence[QueryOutcome]
+    ) -> None:
+        table = results_table_name(run_configuration)
+        rows = [dict(row) for row in query_outcome_rows(run_configuration, outcomes)]
+        self._query_outcome_rows_by_table.setdefault(table, []).extend(rows)
 
     def commit(self) -> None:
         """Writes the manifest and every table into a temporary directory, then renames it.
@@ -68,6 +79,7 @@ class ParquetResultSink:
             _write_manifest(staged / MANIFEST_NAME, self._manifest)
             _write_tables(staged / RETRIEVAL_DIRECTORY, self._rows_by_table)
             _write_tables(staged / VERDICT_DIRECTORY, self._verdict_rows_by_table)
+            _write_tables(staged / PER_QUERY_DIRECTORY, self._query_outcome_rows_by_table)
             staged.replace(self._destination)
         finally:
             _clear(staged)

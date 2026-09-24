@@ -239,3 +239,57 @@ def test_a_plan_for_another_corpus_is_refused_rather_than_run_against_this_one(
         main(_sweep(prepared, elsewhere))
 
     assert refused.value.code == 2
+
+
+def test_a_closed_selection_read_back_is_reported_again_without_selecting(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Adds a table the first report did not write, or survives a crash in reporting, without
+    redoing hours of selection: the same winners read the reporting split, and nothing else."""
+    assert main(_sweep(prepared, plan_path, "--json")) == 0
+    selection = tmp_path / "selection.json"
+    selection.write_text(capsys.readouterr().out, encoding="utf-8")
+    second_runs_root = tmp_path / "second-runs"
+    second_runs_root.mkdir()
+
+    assert (
+        main(
+            _sweep(
+                prepared,
+                plan_path,
+                "--report",
+                "--json",
+                "--selection",
+                str(selection),
+                "--runs-root",
+                str(second_runs_root),
+            )
+        )
+        == 0
+    )
+
+    reported = json.loads(capsys.readouterr().out)
+    assert reported["reported"] is True
+    assert reported["selected"] == json.loads(selection.read_text(encoding="utf-8"))["selected"]
+    assert [line["split_role"] for line in _progress_lines(second_runs_root)] == ["reporting"]
+    (run,) = (path for path in second_runs_root.iterdir() if path.is_dir())
+    assert (run / "per_query" / "fixture__POINT_LOOKUP__36.parquet").is_file()
+
+
+def test_a_selection_file_without_report_is_refused(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    selection = tmp_path / "selection.json"
+    selection.write_text('{"reported": false, "selected": []}', encoding="utf-8")
+
+    with pytest.raises(SystemExit) as refused:
+        main(_sweep(prepared, plan_path, "--selection", str(selection)))
+
+    assert refused.value.code == 2
+    assert "--report" in capsys.readouterr().err

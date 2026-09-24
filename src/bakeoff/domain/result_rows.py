@@ -7,13 +7,14 @@ from the query class, and a table holds exactly one class, so every row in a fil
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from bakeoff.domain.metrics import (
     ChainRetrievalMetrics,
     ChainVerdictMetrics,
     PointLookupRetrievalMetrics,
     PrecedentRetrievalMetrics,
+    QueryOutcome,
     RetrievalMetrics,
     VerdictMetrics,
 )
@@ -38,9 +39,30 @@ def retrieval_result_row(
         "index_build_seconds": metrics.index_build_seconds,
         "index_size_bytes": metrics.index_size_bytes,
     }
-    row |= _at_depth("recall_at", metrics.recall_at_k)
-    row |= _per_class_columns(metrics)
+    row |= retrieval_metric_columns(metrics)
     return row
+
+
+def retrieval_metric_columns(metrics: RetrievalMetrics) -> Mapping[str, float]:
+    """The columns that are a mean over the answerable queries, and so have a per-query value."""
+    return {**_at_depth("recall_at", metrics.recall_at_k), **_per_class_columns(metrics)}
+
+
+def query_outcome_rows(
+    run_configuration: RunConfiguration, outcomes: Sequence[QueryOutcome]
+) -> tuple[Mapping[str, ResultCell], ...]:
+    """One row per query, in the cell's own table shape: the cell, the query, then its values."""
+    cell: dict[str, ResultCell] = {
+        "corpus_id": run_configuration.corpus_id,
+        "query_class": run_configuration.query_class.value,
+        "rung_size": run_configuration.rung_size,
+        "arm_id": run_configuration.arm_id,
+        "config_hash": run_configuration.config_hash,
+    }
+    return tuple(
+        cell | {"query_id": outcome.query_id} | dict(sorted(outcome.value_by_metric_name.items()))
+        for outcome in outcomes
+    )
 
 
 def verdict_result_row(
@@ -98,7 +120,7 @@ def results_table_name(run_configuration: RunConfiguration) -> str:
     return run_configuration.cell_id.replace("/", "__")
 
 
-def _per_class_columns(metrics: RetrievalMetrics) -> Mapping[str, ResultCell]:
+def _per_class_columns(metrics: RetrievalMetrics) -> Mapping[str, float]:
     per_class = metrics.per_class
     if isinstance(per_class, PointLookupRetrievalMetrics):
         return _at_depth("hit_at", per_class.hit_at_k) | {"mrr": per_class.mrr}
@@ -110,11 +132,11 @@ def _per_class_columns(metrics: RetrievalMetrics) -> Mapping[str, ResultCell]:
     return _chain_columns(per_class)
 
 
-def _chain_columns(per_class: ChainRetrievalMetrics) -> Mapping[str, ResultCell]:
+def _chain_columns(per_class: ChainRetrievalMetrics) -> Mapping[str, float]:
     return _at_depth("step_recall_at", per_class.step_recall_at_k) | _at_depth(
         "all_steps_found_at", per_class.all_steps_found_at_k
     )
 
 
-def _at_depth(prefix: str, by_depth: Mapping[int, float]) -> dict[str, ResultCell]:
+def _at_depth(prefix: str, by_depth: Mapping[int, float]) -> dict[str, float]:
     return {f"{prefix}_{depth}": value for depth, value in sorted(by_depth.items())}

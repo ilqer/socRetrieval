@@ -22,7 +22,7 @@ from bakeoff.application.ports import ResultSink, RetrievalScorer, Retriever, Sw
 from bakeoff.domain.errors import InvalidConfigurationError, SelectionSplitViolationError
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.gold import GoldSet, compute_gold
-from bakeoff.domain.metrics import RetrievalMetrics, ScoringRequest
+from bakeoff.domain.metrics import QueryOutcome, RetrievalMetrics, ScoringRequest
 from bakeoff.domain.pipeline_stages import Stage, StageCache, StagedPipeline
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
@@ -75,6 +75,14 @@ class _Tally:
     measured_count: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class _Measured:
+    """One configuration in one cell: its means, and what each query scored on its own."""
+
+    metrics: RetrievalMetrics
+    outcomes: tuple[QueryOutcome, ...]
+
+
 class RetrievalSweep:
     def __init__(self, dependencies: SweepDependencies) -> None:
         self._dependencies = dependencies
@@ -122,8 +130,16 @@ class RetrievalSweep:
                         f"{rung_size}/{query_class.value}, so the reporting split stays unread"
                     )
                 configuration = selection.for_cell(arm.arm_id, rung_size, query_class)
+                if not arm.offers(configuration.options):
+                    raise SelectionSplitViolationError(
+                        f"{arm.arm_id} was selected at {rung_size}/{query_class.value} with "
+                        f"{dict(configuration.options)}, which the plan never offered; measuring "
+                        "it on the reporting split would be choosing there"
+                    )
                 run = self._run_configuration(plan, cell, arm.arm_id, configuration.options)
-                self._dependencies.sink.record_retrieval(run, self._measure(plan, cell, run, tally))
+                measured = self._measure(plan, cell, run, tally)
+                self._dependencies.sink.record_retrieval(run, measured.metrics)
+                self._dependencies.sink.record_query_outcomes(run, measured.outcomes)
         self._dependencies.sink.commit()
 
     def _best_configuration(
@@ -166,7 +182,7 @@ class RetrievalSweep:
         tally: _Tally,
     ) -> float:
         run = self._run_configuration(plan, cell, arm_id, options)
-        row = retrieval_result_row(run, self._measure(plan, cell, run, tally))
+        row = retrieval_result_row(run, self._measure(plan, cell, run, tally).metrics)
         try:
             score = row[metric_name]
         except KeyError as absent:
@@ -178,7 +194,7 @@ class RetrievalSweep:
 
     def _measure(
         self, plan: SweepPlan, cell: _Cell, run: RunConfiguration, tally: _Tally
-    ) -> RetrievalMetrics:
+    ) -> _Measured:
         clock = self._dependencies.arms.clock
         started_seconds = clock.monotonic_seconds()
         arm = build_arm(run.arm_id, self._dependencies.arms, run.arm_options)
@@ -200,7 +216,9 @@ class RetrievalSweep:
                 planned_count=tally.planned_count,
             )
         )
-        return metrics
+        return _Measured(
+            metrics=metrics, outcomes=self._dependencies.scorer.score_each_query(results, request)
+        )
 
     def _retrieve_every_query(
         self, arm: Retriever, cell: _Cell, depth: int

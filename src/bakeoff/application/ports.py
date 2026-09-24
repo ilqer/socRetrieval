@@ -18,7 +18,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent, TemplateAssignment
-from bakeoff.domain.metrics import RetrievalMetrics, ScoringRequest, VerdictMetrics
+from bakeoff.domain.metrics import (
+    QueryOutcome,
+    RetrievalMetrics,
+    ScoringRequest,
+    VerdictMetrics,
+)
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.retrieval import (
     IndexedDocument,
@@ -226,6 +231,10 @@ class RetrievalScorer(Protocol):
         self, results: Sequence[RetrievalResult], request: ScoringRequest
     ) -> RetrievalMetrics: ...
 
+    def score_each_query(
+        self, results: Sequence[RetrievalResult], request: ScoringRequest
+    ) -> tuple[QueryOutcome, ...]: ...
+
 
 class VerdictScorer(Protocol):
     """Mode E. Deterministic, because no model judges another model."""
@@ -248,6 +257,12 @@ class ResultSink(Protocol):
     def record_verdict(
         self, run_configuration: RunConfiguration, metrics: VerdictMetrics
     ) -> None: ...
+
+    def record_query_outcomes(
+        self, run_configuration: RunConfiguration, outcomes: Sequence[QueryOutcome]
+    ) -> None:
+        """What each query scored, beside the means; the paired tests read these."""
+        ...
 
     def commit(self) -> None: ...
 

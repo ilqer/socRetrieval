@@ -4,6 +4,8 @@ Two steps at the command line because they are two steps in the protocol. `selec
 tuning split and prints what it chose; `--report` reads the reporting split, and only for the
 configurations selection already closed on. Running the second without the first is not possible,
 which is the point: the reporting split is touched once, by the winner, after selection is closed.
+`--selection` reads a closed selection a previous run printed and reports it again, for the same
+winners only (`closed_selection_file`).
 
 Every configuration measured, on either split, is written to `<run_id>.progress.jsonl` beside the
 run and narrated on stderr as it finishes, so a sweep that dies keeps what it measured. Stdout
@@ -18,6 +20,7 @@ import sys
 from pathlib import Path
 
 from bakeoff import __version__
+from bakeoff.adapters.closed_selection_file import read_closed_selection
 from bakeoff.adapters.environment import resolve_data_root
 from bakeoff.adapters.parquet_result_sink import ParquetResultSink
 from bakeoff.adapters.query_split_file import read_query_split
@@ -60,6 +63,13 @@ def register_sweep_commands(
         help="after selecting, measure the chosen configurations on the reporting split and "
         "write the results table",
     )
+    sweep.add_argument(
+        "--selection",
+        type=Path,
+        default=None,
+        help="report the closed selection a previous `--json` run printed, instead of selecting "
+        "again; needs --report",
+    )
     sweep.add_argument("--runs-root", type=Path, default=None, help="default: <data-root>/runs")
     sweep.add_argument("--json", action="store_true", help="emit machine-readable output")
     sweep.set_defaults(run=_sweep)
@@ -67,6 +77,11 @@ def register_sweep_commands(
 
 def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
     plan = read_sweep_plan(arguments.plan)
+    if arguments.selection is not None and not arguments.report:
+        raise InvalidConfigurationError(
+            "--selection reports a closed selection again, so it needs --report; to select, "
+            "leave it out"
+        )
     corpus = plan_corpus_work(composition, arguments)
     if corpus.options.corpus_id != plan.corpus_id:
         raise InvalidConfigurationError(
@@ -96,7 +111,11 @@ def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
         )
     )
 
-    selection = sweep.select(plan)
+    selection = (
+        sweep.select(plan)
+        if arguments.selection is None
+        else read_closed_selection(arguments.selection, plan.corpus_id)
+    )
     if arguments.report:
         sweep.report(plan, selection)
     _print_selection(selection, plan, reported=arguments.report, as_json=arguments.json)

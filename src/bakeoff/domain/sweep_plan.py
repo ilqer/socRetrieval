@@ -44,6 +44,10 @@ class ArmSweep:
     def swept_configuration_count(self) -> int:
         return len(self.options_to_try)
 
+    def offers(self, options: Mapping[str, ProtocolValue]) -> bool:
+        """Whether this is one of the configurations the arm's phase decided to try."""
+        return any(dict(options) == dict(offered) for offered in self.options_to_try)
+
 
 @dataclass(frozen=True, slots=True)
 class SweepPlan:

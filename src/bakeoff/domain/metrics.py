@@ -62,6 +62,19 @@ class RetrievalMetrics:
 
 
 @dataclass(frozen=True, slots=True)
+class QueryOutcome:
+    """One answerable query's own value of every mode-R metric its class reports.
+
+    What the paired tests read (`significance`): a mean says which arm to look at, and only the
+    per-query values say whether the difference is real. Named as the results table names the
+    means, so a column's mean over the queries is that table's value.
+    """
+
+    query_id: str
+    value_by_metric_name: Mapping[str, float]
+
+
+@dataclass(frozen=True, slots=True)
 class ChainVerdictMetrics:
     step_recall: float
     order_agreement_tau: float

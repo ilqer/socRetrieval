@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from types import MappingProxyType
 
 import pytest
 
@@ -245,6 +246,25 @@ def test_reporting_touches_the_reporting_split_and_writes_one_row_for_the_cell(
 
 
 @pytest.mark.usefixtures("arms_built")
+def test_reporting_writes_what_each_reporting_query_scored_beside_the_mean(
+    composition: Composition,
+) -> None:
+    """The paired tests read these; tuning queries never reach them, as they never reach a mean."""
+    sink = InMemoryResultSink()
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), sink))
+    plan = plan_of(0, 2)
+
+    sweep.report(plan, sweep.select(plan))
+
+    outcome_rows = sink.query_outcome_rows_of(f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}")
+    assert {row["query_id"] for row in outcome_rows} == {"q3", "q4"}
+    assert {row["arm_id"] for row in outcome_rows} == {ARM_ID}
+    mean_row = sink.rows_of(f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}")[0]
+    reciprocal_ranks = [float(row["mrr"]) for row in outcome_rows]
+    assert sum(reciprocal_ranks) / len(reciprocal_ranks) == pytest.approx(float(mean_row["mrr"]))
+
+
+@pytest.mark.usefixtures("arms_built")
 def test_an_arm_the_selection_never_closed_is_refused_at_reporting_time(
     composition: Composition,
 ) -> None:
@@ -252,6 +272,22 @@ def test_an_arm_the_selection_never_closed_is_refused_at_reporting_time(
 
     with pytest.raises(SelectionSplitViolationError, match=ARM_ID):
         sweep.report(plan_of(0, 2), ClosedSelection(corpus_id=CORPUS_ID, chosen=()))
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_selection_naming_a_configuration_the_plan_never_offered_is_refused(
+    composition: Composition,
+) -> None:
+    """A closed selection can be read back from a file to report again; editing that file would
+    be choosing on the reporting split, so nothing outside the plan is ever measured on it."""
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink()))
+    chosen = sweep.select(plan_of(0, 2)).chosen[0]
+    edited = ClosedSelection(
+        corpus_id=CORPUS_ID, chosen=(replace(chosen, options=MappingProxyType({"offset": 1})),)
+    )
+
+    with pytest.raises(SelectionSplitViolationError, match="never offered"):
+        sweep.report(plan_of(0, 2), edited)
 
 
 @pytest.mark.usefixtures("arms_built")

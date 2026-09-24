@@ -13,6 +13,7 @@ import pytest
 from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
 from bakeoff.adapters.parquet_result_sink import (
     MANIFEST_NAME,
+    PER_QUERY_DIRECTORY,
     RETRIEVAL_DIRECTORY,
     VERDICT_DIRECTORY,
     ParquetResultSink,
@@ -21,6 +22,7 @@ from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWritten
 from bakeoff.domain.metrics import (
     ChainVerdictMetrics,
     PointLookupRetrievalMetrics,
+    QueryOutcome,
     RetrievalMetrics,
     VerdictMetrics,
 )
@@ -368,3 +370,41 @@ def test_the_written_verdict_table_reads_back_as_columns(tmp_path: Path) -> None
     )
 
     assert rows == [(0.125, "none")]
+
+
+OUTCOMES = (
+    QueryOutcome("q1", {"mrr": 0.5, "hit_at_1": 0.0}),
+    QueryOutcome("q2", {"mrr": 1.0, "hit_at_1": 1.0}),
+)
+
+
+def test_what_each_query_scored_is_written_beside_the_means_on_commit(tmp_path: Path) -> None:
+    sink = ParquetResultSink(tmp_path, MANIFEST)
+    sink.record_retrieval(run_configuration(), metrics_of())
+    sink.record_query_outcomes(run_configuration(), OUTCOMES)
+    assert not (tmp_path / "run-0001").exists()
+
+    sink.commit()
+
+    written = tmp_path / "run-0001" / PER_QUERY_DIRECTORY / "fixture__POINT_LOOKUP__1000.parquet"
+    rows = (
+        duckdb.connect()
+        .execute(f"SELECT arm_id, query_id, mrr, hit_at_1 FROM '{written}' ORDER BY query_id")
+        .fetchall()
+    )
+    assert rows == [("a1_bm25", "q1", 0.5, 0.0), ("a1_bm25", "q2", 1.0, 1.0)]
+
+
+def test_the_in_memory_sink_holds_query_outcomes_until_the_commit() -> None:
+    sink = InMemoryResultSink()
+    sink.record_query_outcomes(run_configuration(), OUTCOMES)
+    assert sink.query_outcome_rows_of("fixture__POINT_LOOKUP__1000") == ()
+
+    sink.commit()
+
+    assert [
+        row["query_id"] for row in sink.query_outcome_rows_of("fixture__POINT_LOOKUP__1000")
+    ] == [
+        "q1",
+        "q2",
+    ]
