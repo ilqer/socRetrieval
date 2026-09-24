@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -34,7 +34,8 @@ CONTEXT_WINDOW_OPTION: Final = "context_window_tokens"
 FINISH_TOOL: Final = "finish"
 UNREADABLE_CALL: Final = "unreadable_call"
 """What a model's reply becomes when no call can be read out of it. It still spends a call: a
-model that cannot keep to the call format pays for it in its budget, not in a crash."""
+model that cannot keep to the call format pays for it in its budget, not in a crash, and is told
+why, so the budget is not spent repeating the same mistake."""
 
 CALL_TOOL_KEY: Final = "tool"
 CALL_ARGUMENTS_KEY: Final = "arguments"
@@ -59,6 +60,10 @@ class ToolSpecification:
 class ToolCall:
     tool_name: str
     arguments: Mapping[str, str]
+    unreadable_because: str | None = None
+    """Why no call could be read from the model's reply; set only on an `unreadable_call`. The
+    arm answers with it (`answer_to_a_call_no_tool_takes`), so the model is told what to correct
+    rather than only that its call was not one. Never shown as part of the call itself."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +135,18 @@ def build_agent_conversation(transcript: AgentTranscript) -> tuple[AgentMessage,
 def render_call(call: ToolCall) -> str:
     """A call as the model is shown having made it: the one JSON object it was asked to write."""
     return json.dumps({CALL_TOOL_KEY: call.tool_name, CALL_ARGUMENTS_KEY: dict(call.arguments)})
+
+
+def answer_to_a_call_no_tool_takes(call: ToolCall, tools: Sequence[ToolSpecification]) -> str:
+    """What an arm answers a call none of its tools takes: one naming a tool it does not have, or
+    a reply no call could be read from, answered with the reason so the next reply can fix it."""
+    names = ", ".join(tool.name for tool in tools)
+    if call.unreadable_because is not None:
+        return (
+            f"No call could be read from your reply: {call.unreadable_because}. Reply with "
+            f"exactly one JSON object calling one of: {names}."
+        )
+    return f"No tool {call.tool_name!r}. Call one of: {names}, as one JSON object."
 
 
 def count_conversation_tokens(

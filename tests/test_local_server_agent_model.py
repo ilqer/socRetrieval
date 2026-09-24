@@ -235,7 +235,9 @@ def test_a_reply_cut_off_at_the_output_cap_is_unreadable_though_it_holds_a_whole
     call = served_agent(completion_server.url).next_call(transcript_after_two_calls())
 
     assert call == ToolCall(
-        UNREADABLE_CALL, {"reply": '{"tool": "finish", "arguments": {"event_ids": "e2"}}'}
+        UNREADABLE_CALL,
+        {"reply": '{"tool": "finish", "arguments": {"event_ids": "e2"}}'},
+        unreadable_because="the server cut it off ('length') before it ended",
     )
 
 
@@ -312,34 +314,110 @@ def test_a_call_without_arguments_is_read_as_having_none() -> None:
 
 
 @pytest.mark.parametrize(
+    ("reply", "sql"),
+    [
+        pytest.param(
+            '{"tool": "run_sql", "arguments": {"sql": "SELECT event_id\nFROM events\nWHERE 1=1"}}',
+            "SELECT event_id\nFROM events\nWHERE 1=1",
+            id="line breaks",
+        ),
+        pytest.param(
+            '{"tool": "run_sql", "arguments": {"sql": "SELECT event_id\tFROM events"}}',
+            "SELECT event_id\tFROM events",
+            id="a tab",
+        ),
+    ],
+)
+def test_a_string_holding_raw_line_breaks_or_tabs_is_read_as_written(reply: str, sql: str) -> None:
+    """Models write multi-line SQL with real line breaks; strict JSON refuses them, and the agent
+    then spent its budget being told only that its call was not one."""
+    assert read_call(reply) == ToolCall("run_sql", {"sql": sql})
+
+
+@pytest.mark.parametrize(
     "reply",
     [
-        pytest.param("I would search the logon events for svc-backup first.", id="prose"),
+        pytest.param(SEARCH_CALL + "\nThe result will be {count}.", id="prose after it"),
+        pytest.param("I fill in {count} once I know it:\n" + SEARCH_CALL, id="prose before it"),
+    ],
+)
+def test_prose_with_braces_around_a_call_is_not_read(reply: str) -> None:
+    assert read_call(reply) == ToolCall("bm25_search", {"query": "svc-backup logon"})
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        pytest.param(
+            "I would search the logon events for svc-backup first.",
+            "it holds no JSON object",
+            id="prose",
+        ),
         pytest.param(
             '[{"tool": "bm25_search", "arguments": {"query": "svc-backup"}}, '
             '{"tool": "finish", "arguments": {"event_ids": "e1"}}]',
+            "it makes 2 calls, and a reply makes one",
             id="two calls in a json array",
         ),
         pytest.param(
-            '{"name": "bm25_search", "arguments": {"query": "svc-backup"}}', id="no tool named"
+            SEARCH_CALL + '\n{"tool": "finish", "arguments": {"event_ids": "e1"}}',
+            "it makes 2 calls, and a reply makes one",
+            id="two calls one after the other",
         ),
-        pytest.param('{"tool": 7, "arguments": {"query": "svc-backup"}}', id="tool not text"),
         pytest.param(
-            '{"tool": "bm25_search", "arguments": ["svc-backup"]}', id="arguments as a list"
+            '{"name": "bm25_search", "arguments": {"query": "svc-backup"}}',
+            'no JSON object in it names a "tool"',
+            id="no tool named",
         ),
-        pytest.param('{"tool": "bm25_search", "arguments": "svc-backup"}', id="arguments as text"),
+        pytest.param(
+            '{"tool": 7, "arguments": {"query": "svc-backup"}}',
+            'its "tool" is not text',
+            id="tool not text",
+        ),
+        pytest.param(
+            '{"tool": "bm25_search", "arguments": ["svc-backup"]}',
+            'its "arguments" is not an object of named arguments',
+            id="arguments as a list",
+        ),
+        pytest.param(
+            '{"tool": "bm25_search", "arguments": "svc-backup"}',
+            'its "arguments" is not an object of named arguments',
+            id="arguments as text",
+        ),
     ],
 )
-def test_a_reply_no_call_can_be_read_from_is_an_unreadable_call_keeping_the_reply(
-    reply: str,
+def test_a_reply_no_call_can_be_read_from_is_an_unreadable_call_keeping_the_reply_and_why(
+    reply: str, reason: str
 ) -> None:
-    assert read_call(reply) == ToolCall(UNREADABLE_CALL, {"reply": reply})
+    assert read_call(reply) == ToolCall(
+        UNREADABLE_CALL, {"reply": reply}, unreadable_because=reason
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param('{"tool": "run_sql", "arguments": {"sql": "SELECT \\d"}}', id="alone"),
+        pytest.param(
+            'Filling {count} in later: {"tool": "run_sql", "arguments": {"sql": "SELECT \\d"}}',
+            id="after prose with braces",
+        ),
+    ],
+)
+def test_a_malformed_call_is_answered_with_the_json_readers_own_error(reply: str) -> None:
+    """The error the call itself gave, not one from a brace in the prose before it: the one that
+    read furthest into the reply."""
+    call = read_call(reply)
+
+    assert call.tool_name == UNREADABLE_CALL
+    assert call.unreadable_because is not None
+    assert call.unreadable_because.startswith("it is not valid JSON (Invalid \\escape")
 
 
 def test_an_unreadable_reply_is_kept_only_up_to_its_first_500_characters() -> None:
     call = read_call("a" * 500 + "b" * 100)
 
-    assert call == ToolCall(UNREADABLE_CALL, {"reply": "a" * 500})
+    assert call.arguments == {"reply": "a" * 500}
 
 
 def test_a_finish_call_listing_its_ids_as_a_json_array_still_names_each_id() -> None:
@@ -366,7 +444,7 @@ def test_finish_ids_are_read_without_the_brackets_or_quotes_around_them(named: s
 def test_an_unreadable_reply_is_kept_without_its_reasoning_block() -> None:
     call = read_call("<think>" + "x" * 900 + "</think>I think the answer is e1")
 
-    assert call == ToolCall(UNREADABLE_CALL, {"reply": "I think the answer is e1"})
+    assert call.arguments == {"reply": "I think the answer is e1"}
 
 
 DRAFT = '<think>Maybe {"tool": "finish", "arguments": {"event_ids": "e2"}} or'
@@ -382,7 +460,11 @@ DRAFT = '<think>Maybe {"tool": "finish", "arguments": {"event_ids": "e2"}} or'
 def test_a_draft_call_inside_an_unclosed_reasoning_block_is_not_read(reply: str) -> None:
     """Cut off before its call, whatever a server says about why it stopped. The closed block is
     removed from what is kept, as for any unreadable reply."""
-    assert read_call(reply) == ToolCall(UNREADABLE_CALL, {"reply": DRAFT})
+    assert read_call(reply) == ToolCall(
+        UNREADABLE_CALL,
+        {"reply": DRAFT},
+        unreadable_because="its reasoning block was never closed, so it ended before its call",
+    )
 
 
 def test_a_true_argument_is_the_json_spelling() -> None:

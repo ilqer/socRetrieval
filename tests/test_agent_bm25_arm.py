@@ -22,6 +22,7 @@ from bakeoff.application.arm_registry import ArmDependencies, is_registered
 from bakeoff.domain.agents import (
     AGENT_PROMPT_ID,
     FINISH_TOOL,
+    UNREADABLE_CALL,
     ToolCall,
     ToolSpecification,
     count_conversation_tokens,
@@ -328,6 +329,26 @@ def test_an_unknown_tool_is_answered_with_the_tools_and_spends_a_call(
     answered = arm.turns_by_query_id["PL-1"][1].tool_output
     assert "No tool 'read_file'" in answered
     assert SEARCH_TOOL in answered
+
+
+def test_a_reply_no_call_could_be_read_from_is_answered_with_why(
+    protocol: ProtocolConstants,
+) -> None:
+    unreadable = ToolCall(
+        UNREADABLE_CALL,
+        {"reply": '{"tool": "bm25_search"'},
+        unreadable_because="it is not valid JSON (Expecting ',' delimiter: line 1 column 23)",
+    )
+    agent = FakeAgentModel([unreadable, finish("e1")])
+    arm = indexed_arm(protocol, agent)
+
+    arm.retrieve(QUERY, depth=10)
+
+    assert arm.turns_by_query_id["PL-1"][1].tool_output == (
+        "No call could be read from your reply: it is not valid JSON (Expecting ',' delimiter: "
+        "line 1 column 23). Reply with exactly one JSON object calling one of: bm25_search, "
+        "finish."
+    )
 
 
 def test_an_arm_built_without_an_agent_model_is_refused(protocol: ProtocolConstants) -> None:

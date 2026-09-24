@@ -30,6 +30,7 @@ from bakeoff.domain.agents import (
     AgentTurn,
     ToolCall,
     ToolSpecification,
+    answer_to_a_call_no_tool_takes,
     count_conversation_tokens,
     event_ids_named_in,
     finish_tool,
@@ -182,8 +183,7 @@ class AgentBm25Arm:
     ) -> str:
         if call.tool_name == SEARCH_TOOL:
             return self._search(call.arguments.get("query", ""), seen, count_tokens)
-        names = ", ".join(tool.name for tool in TOOLS)
-        return f"No tool {call.tool_name!r}. Call one of: {names}, as one JSON object."
+        return answer_to_a_call_no_tool_takes(call, TOOLS)
 
     def _search(self, text: str, seen: dict[str, None], count_tokens: Callable[[str], int]) -> str:
         if self._index is None or not text.strip():

@@ -43,6 +43,7 @@ from bakeoff.domain.agents import (
     AgentTurn,
     ToolCall,
     ToolSpecification,
+    answer_to_a_call_no_tool_takes,
     count_conversation_tokens,
     finish_tool,
     require_agent_prompt,
@@ -242,8 +243,7 @@ class TextToQueryArm:
         if call.tool_name == PROBE_TOOL:
             column, term = call.arguments.get("column", ""), call.arguments.get("term", "")
             return self._probe(connection, column, term)
-        names = ", ".join(tool.name for tool in TOOLS)
-        return f"No tool {call.tool_name!r}. Call one of: {names}, as one JSON object."
+        return answer_to_a_call_no_tool_takes(call, TOOLS)
 
     def _describe_table(self, connection: duckdb.DuckDBPyConnection) -> str:
         cursor = connection.execute(f"SELECT * FROM {TABLE} LIMIT {self._sample_row_count}")
