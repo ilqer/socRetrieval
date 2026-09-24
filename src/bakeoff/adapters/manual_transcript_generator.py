@@ -56,7 +56,7 @@ class ManualTranscriptGenerator:
             raise InvalidConfigurationError("a batch holds at least one case")
         if not model_version.strip():
             raise InvalidConfigurationError(
-                "name the hosted model and the date, e.g. 'claude.ai Opus 5.5 2026-09-24': the "
+                "name the hosted model and the date, e.g. '<chat site> <model> 2026-09-24': the "
                 "manifest records it because nothing else can"
             )
         self._directory = directory
