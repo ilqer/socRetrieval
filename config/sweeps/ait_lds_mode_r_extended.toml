@@ -22,9 +22,13 @@
 #   "yes"/"no" logits, and `new_reranker` in `entrypoints/compose.py` routes any `rerank_model`
 #   naming the Qwen3-Reranker family to that adapter. Its weights are in the local Hugging Face
 #   cache. Both fusions on single events: +2.
-# - A4 on `fixed_25_line_window` and `entity_session_window` beside its protocol unit, single
-#   events. A2's PRECEDENT winner reads 25-line windows, and A4 had only ever reranked events. Both
-#   rerankers x both fusions x the two window units: +8. So A4 goes 2 -> 12 (+10).
+# - A4 with Qwen3-Reranker-4B, the same family's larger model (8 GB in bfloat16, which fits the
+#   card in mode R, where no generator is served). Both fusions on single events: +2. So A4 goes
+#   2 -> 6 (+4).
+# - Not in this plan: A4 on 25-line and session windows. Reranking up to 200 windows of 3,500 to
+#   4,900 tokens takes 35-55 s a query, 11-19 GPU hours for the plan; bge's CrossEncoder would
+#   batch 32 such pairs, eight times the padded-token budget; and A7 now wins PRECEDENT, the class
+#   the windows were for.
 # - A2 and A3 at `template_use = "template_plus_params"` and `"template_only"`, the two rungs of the
 #   P5 ladder that replace the raw line. A1 sweeps the whole ladder; the dense arms had only run
 #   `raw`, the protocol's reading of `template_mining.index_use`. Both arms read the option: each
@@ -32,8 +36,8 @@
 #   `adapters/hybrid_arms.py`). Every existing configuration again at each of the two: A2 16 -> 48
 #   (+32), A3 24 -> 72 (+48). A4 reads it too and stays at `raw`. `raw_plus_template` is not in
 #   this plan.
-# A1 (56), C0 and the two C3 baselines (1 each) are unchanged. Per cell 101 -> 191 (+90), so a
-# selection pass takes 1,146 tuning measurements instead of 606. Reporting is still one
+# A1 (56), C0 and the two C3 baselines (1 each) are unchanged. Per cell 101 -> 185 (+84), so a
+# selection pass takes 1,110 tuning measurements instead of 606. Reporting is still one
 # configuration per arm per cell, 42 in all.
 #
 # Cost, from the 606-measurement pass of the original on the PC (RTX 5070 Ti, 2.3 h of tuning):
@@ -43,19 +47,10 @@
 #   `template_only` events collapse to a few hundred distinct texts. About 1.7 h at 100k and
 #   10 min at 10k. A3 renders the fields-then-raw texts A2 has just embedded in the same cell, so
 #   its 48 add only fusion and BM25 time, about 0.4 h.
-# - A4 reranks the fused union of both legs' top 100, which can hold up to 200 documents. On
-#   events that took 1.3-2.6 s a query. A 25-line window rendered fields-then-raw averages 4,900
-#   Qwen3 tokens against an event's 200, and a session window 3,500 (10k) to 4,500 (100k) once cut
-#   to 8,192, so a window configuration reranks for roughly 35-55 s a query: about 2-2.5 h per
-#   configuration across the six cells, and 11-19 h for the eight. They are most of what this plan
-#   adds. On events RRF and the even convex mix tied in every cell of the original; if the window
-#   rows have to be cut, the convex half goes first.
-# - bge's CrossEncoder batches 32 pairs whatever their length, so on windows one batch can reach
-#   32 x 8,192 tokens in float32, eight times the default padded-token budget the embedding path
-#   and the Qwen3 reranker keep to (`ENCODE_BATCH_PADDED_TOKENS`), and the budget's environment
-#   override does not reach it. Watch the first window configuration's memory. Both rerankers read
-#   at most 8,192 tokens of a pair and cut the document's tail, so a session window longer than
-#   that is scored on its head.
+# - A4 reranks the fused union of both legs' top 100, which can hold up to 200 events. With bge
+#   that took 1.3-2.6 s a query; the 0.6B Qwen reranker is about as fast and the 4B several times
+#   slower, about 1.5 h for its two configurations across the six cells.
+# In all, about 5-6 GPU hours, 2.3 of them the original's configurations measured again.
 #
 # Option names are the ones the arms read (`k1`, `b`, `emit_subtokens`, `chunk_unit`,
 # `event_rendering`, `template_use`, `embedding_model`, `query_instruction_prefix`,
@@ -281,8 +276,7 @@ options = [
 ]
 # A4 hybrid + reranker over the protocol's 100-candidate pool, fed by RRF (protocol default) and by
 # the even convex mix: bge-reranker-v2-m3 on single events as before, then Qwen3-Reranker-0.6B on
-# single events, then both rerankers on 25-line windows and on session windows. Twelve
-# configurations; the window rows cost most of this plan's GPU time (see the header).
+# single events, then Qwen3-Reranker-4B on single events. Six configurations.
 [[arms]]
 arm_id = "a4_rerank"
 options = [
@@ -291,14 +285,8 @@ options = [
   # Qwen3-Reranker-0.6B on single events, then 25-line and session windows with each reranker.
   { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", fusion_method = "rrf", rrf_k = 60 },
   { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
-  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 60 },
-  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
-  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "rrf", rrf_k = 60 },
-  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", chunk_unit = "fixed_25_line_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
-  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 60 },
-  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "BAAI/bge-reranker-v2-m3", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
-  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", chunk_unit = "entity_session_window", fusion_method = "rrf", rrf_k = 60 },
-  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-0.6B", chunk_unit = "entity_session_window", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-4B", fusion_method = "rrf", rrf_k = 60 },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", rerank_model = "Qwen/Qwen3-Reranker-4B", fusion_method = "convex_combination_min_max_normalised", convex_dense_weight = 0.5 },
 ]
 # C0 oracle: gold evidence handed through; the upper bound and the retrieval-failure attribution.
 [[arms]]

@@ -127,7 +127,7 @@ source = "§3 r5 · normalising into structured records enabled literal matching
 
 [dense.embedding_model]
 value = "Qwen3-Embedding-0.6B"
-sweep = ["Qwen3-Embedding-0.6B", "nomic-embed-text", "all-mpnet-base-v2", "bge-m3"]
+sweep = ["Qwen3-Embedding-0.6B", "Qwen3-Embedding-4B", "nomic-embed-text", "all-mpnet-base-v2", "bge-m3"]
 status = "benchmark_variable"
 source = "§3 r6 · strongest locally runnable model with prior use, Apache-2.0 [web]; nomic lost to keyword on logs [2605.18015]. Never use MLM-only domain models: ChemBERTa nDCG@10 0.0000 [2506.17277]"
 
@@ -244,7 +244,7 @@ source = "§3 r20 · 20 -> R@5 0.458, 50 -> 0.826, 100 -> 0.888 [2604.01733]. Be
 
 [rerank.model]
 value = "Qwen3-Reranker-0.6B"
-sweep = ["Qwen3-Reranker-0.6B", "bge-reranker-v2-m3"]
+sweep = ["Qwen3-Reranker-0.6B", "Qwen3-Reranker-4B", "bge-reranker-v2-m3"]
 status = "benchmark_variable"
 source = "§3 r21 · macro nDCG@10 68.03 against 63.07 on fixed candidates, best dense on the same candidates 65.51 [2606.22778]. Rerankers can score below dense"
 

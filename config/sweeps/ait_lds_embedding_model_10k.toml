@@ -21,6 +21,11 @@ options = [
   { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true },
   { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false },
   # NEEDS A DOWNLOAD AND THE USER'S APPROVAL. None of these is in the local Hugging Face cache, and
+  # Qwen3-Embedding-4B, the family's larger model, downloaded 2026-09-24. It returns 2,560
+  # dimensions and is cut to the protocol's 1,024 (`MATRYOSHKA_MODEL_PREFIXES`); it reads the same
+  # Instruct/Query prefix as the 0.6B model.
+  { embedding_model = "Qwen/Qwen3-Embedding-4B", query_instruction_prefix = true },
+  { embedding_model = "Qwen/Qwen3-Embedding-4B", query_instruction_prefix = false },
   # `run sweep` fetches a model's weights the first time an option names it, so a row is uncommented
   # only once the user has approved that download. Each returns 1024 dimensions, the frozen
   # `dense.vector_dimensions`, and loads through sentence-transformers without remote code. None is

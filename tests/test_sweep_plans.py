@@ -64,14 +64,14 @@ def test_the_extended_plan_tries_everything_the_original_did_and_tries_it_first(
         "a1_bm25": 56,
         "a2_dense": 48,
         "a3_hybrid": 72,
-        "a4_rerank": 12,
+        "a4_rerank": 6,
         "c0_oracle": 1,
         "c3_time_proximity": 1,
         "c3_same_entity": 1,
     }
 
 
-def test_the_extended_plan_s_qwen3_reranker_is_scored_by_its_own_adapter(
+def test_the_extended_plan_s_qwen3_rerankers_are_scored_by_their_own_adapter(
     composition: Composition, config_directory: Path
 ) -> None:
     """Qwen3-Reranker has no classification head, so the cross-encoder adapter cannot run it."""
@@ -87,13 +87,15 @@ def test_the_extended_plan_s_qwen3_reranker_is_scored_by_its_own_adapter(
     assert adapter_by_model == {
         "BAAI/bge-reranker-v2-m3": CrossEncoderReranker,
         "Qwen/Qwen3-Reranker-0.6B": Qwen3Reranker,
+        "Qwen/Qwen3-Reranker-4B": Qwen3Reranker,
     }
 
 
 def test_the_10k_embedding_plan_is_the_1k_plan_s_cached_model_one_rung_up(
     config_directory: Path,
 ) -> None:
-    """The candidates that need a download stay commented out until one is approved."""
+    """The 1k plan's cached model one rung up, then the family's 4B model, downloaded for it;
+    the candidates that need a download stay commented out until one is approved."""
     at_1k = shipped(config_directory, EMBEDDING_PLAN_1K)
     at_10k = shipped(config_directory, EMBEDDING_PLAN_10K)
 
@@ -101,7 +103,11 @@ def test_the_10k_embedding_plan_is_the_1k_plan_s_cached_model_one_rung_up(
     assert at_10k.query_classes == (QueryClass.POINT_LOOKUP, QueryClass.PRECEDENT)
     assert [arm.arm_id for arm in at_10k.arms] == [arm.arm_id for arm in at_1k.arms]
     assert list(at_10k.arms[0].options_to_try) == [
-        options
-        for options in at_1k.arms[0].options_to_try
-        if options["embedding_model"] == CACHED_EMBEDDING_MODEL
+        *(
+            options
+            for options in at_1k.arms[0].options_to_try
+            if options["embedding_model"] == CACHED_EMBEDDING_MODEL
+        ),
+        {"embedding_model": "Qwen/Qwen3-Embedding-4B", "query_instruction_prefix": True},
+        {"embedding_model": "Qwen/Qwen3-Embedding-4B", "query_instruction_prefix": False},
     ]
