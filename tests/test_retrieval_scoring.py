@@ -19,6 +19,7 @@ from bakeoff.domain.metrics import (
 )
 from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.queries import QueryClass
+from bakeoff.domain.result_rows import retrieval_metric_columns
 from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult, RetrievedEvidence
 from bakeoff.domain.retrieval_scoring import RankedListScorer
 
@@ -247,3 +248,70 @@ def test_the_depths_come_from_the_protocol(protocol: ProtocolConstants) -> None:
     assert request.recall_depths == protocol.require_integers("metrics.recall_at_k")
     assert request.hit_depths == protocol.require_integers("metrics.hit_at_k")
     assert request.precedent_depth == protocol.require_integers("metrics.ndcg_at_k")[0]
+
+
+# ---- per query: what the paired tests read ------------------------------------------------------
+
+
+def test_each_answerable_query_carries_its_own_value_of_every_metric(
+    protocol: ProtocolConstants,
+) -> None:
+    # q1: first gold at rank 2 -> mrr 1/2, hit@1 0, hit@5 1, recall@5 2/2
+    # q2: first gold at rank 1 -> mrr 1/1, hit@1 1, hit@5 1, recall@5 1/1
+    results = [
+        result_of("q1", [("e1", 9.0), ("e2", 8.0), ("e3", 7.0), ("e4", 6.0), ("e5", 5.0)]),
+        result_of("q2", [("e9", 9.0), ("e1", 8.0)]),
+    ]
+    gold = {"q1": GoldSet(("e2", "e5")), "q2": GoldSet(("e9",))}
+
+    outcomes = RankedListScorer().score_each_query(
+        results, request_for(protocol, QueryClass.POINT_LOOKUP, gold)
+    )
+
+    by_query_id = {outcome.query_id: outcome.value_by_metric_name for outcome in outcomes}
+    assert by_query_id["q1"]["mrr"] == pytest.approx(0.5)
+    assert by_query_id["q1"]["hit_at_1"] == 0.0
+    assert by_query_id["q1"]["hit_at_5"] == 1.0
+    assert by_query_id["q1"]["recall_at_5"] == pytest.approx(1.0)
+    assert by_query_id["q2"]["mrr"] == pytest.approx(1.0)
+
+
+def test_a_null_query_has_no_outcome_as_it_has_no_place_in_any_mean(
+    protocol: ProtocolConstants,
+) -> None:
+    results = [result_of("q1", [("e1", 9.0)]), result_of("null", [("e5", 2.0)])]
+    gold = {"q1": GoldSet(("e1",)), "null": GoldSet(())}
+
+    outcomes = RankedListScorer().score_each_query(
+        results, request_for(protocol, QueryClass.POINT_LOOKUP, gold)
+    )
+
+    assert [outcome.query_id for outcome in outcomes] == ["q1"]
+
+
+@pytest.mark.parametrize("query_class", list(QueryClass))
+def test_the_mean_of_each_query_column_is_the_results_table_value(
+    protocol: ProtocolConstants, query_class: QueryClass
+) -> None:
+    """The per-query table and the results table name one metric one way. If they drifted, the
+    paired test would read a different metric from the one the table reports."""
+    results = [
+        result_of("q1", [("e1", 9.0), ("e2", 8.0), ("e3", 7.0)]),
+        result_of("q2", [("e4", 9.0), ("e9", 8.0)]),
+        result_of("null", [("e5", 2.0)]),
+    ]
+    gold = {
+        "q1": GoldSet(("e2", "e3"), (GoldGroup("s1", ("e2",)), GoldGroup("s2", ("e3",)))),
+        "q2": GoldSet(("e9", "e7"), (GoldGroup("s1", ("e9",)), GoldGroup("s2", ("e7",)))),
+        "null": GoldSet(()),
+    }
+    request = request_for(protocol, query_class, gold)
+    scorer = RankedListScorer()
+
+    table_values = retrieval_metric_columns(scorer.score(results, request))
+    outcomes = scorer.score_each_query(results, request)
+
+    assert set(outcomes[0].value_by_metric_name) == set(table_values)
+    for metric_name, table_value in table_values.items():
+        per_query = [outcome.value_by_metric_name[metric_name] for outcome in outcomes]
+        assert sum(per_query) / len(per_query) == pytest.approx(table_value), metric_name

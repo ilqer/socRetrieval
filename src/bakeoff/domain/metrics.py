@@ -62,9 +62,65 @@ class RetrievalMetrics:
 
 
 @dataclass(frozen=True, slots=True)
+class QueryOutcome:
+    """One answerable query's own value of every mode-R metric its class reports.
+
+    What the paired tests read (`significance`): a mean says which arm to look at, and only the
+    per-query values say whether the difference is real. Named as the results table names the
+    means, so a column's mean over the queries is that table's value.
+    """
+
+    query_id: str
+    value_by_metric_name: Mapping[str, float]
+
+
+@dataclass(frozen=True, slots=True)
 class ChainVerdictMetrics:
     step_recall: float
     order_agreement_tau: float
+
+
+@dataclass(frozen=True, slots=True)
+class CaseOutcome:
+    """One mode-E case's own value of every verdict column that is a mean over cases.
+
+    What the paired tests read: protocol 4.6 decides a verdict cell by exact McNemar on each
+    case's false-negative outcome, and a mean cannot be paired. A value is None exactly where its
+    column cannot be true of the case (a null case has no attack to miss, an answerable one no
+    correct abstention to earn), which is the case the column's mean leaves out, so a column's
+    mean over the values present is the verdict table's value. `verdict_scoring` computes the
+    means from these, so the two cannot drift.
+    """
+
+    query_id: str
+    is_false_negative: bool | None
+    """Attack cases only: anything but `malicious`, abstaining and an unreadable reply included."""
+    is_missed_as_benign: bool | None
+    """Attack cases only: answered `benign`, the severe half of a miss."""
+    is_false_positive: bool | None
+    """Cases that are not an attack only."""
+    has_abstained: bool
+    is_correct_abstention: bool | None
+    """Null cases only."""
+    is_wrongful_abstention: bool | None
+    """Answerable cases only."""
+    is_unreadable_reply: bool
+    answer_set_f1: float | None
+    """Answerable cases only."""
+    citation_validity: float | None
+    """Cases that cited something only."""
+    citation_precision: float | None
+    """Answerable cases that cited something only."""
+    citation_recall: float | None
+    """Answerable cases only."""
+    is_gated_correct: bool
+    input_token_count: int
+    output_token_count: int
+    gpu_seconds: float
+    step_recall: float | None
+    """CHAIN's answerable cases only."""
+    order_agreement_tau: float | None
+    """CHAIN's answerable cases citing at least two steps only."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +133,9 @@ class VerdictMetrics:
     false_positive_rate: float
     correct_abstention_rate: float
     wrongful_abstention_rate: float
+    unreadable_reply_rate: float
+    """The share of cases whose reply failed the verdict schema; each is scored as an abstention
+    that cited nothing, so it counts as a miss on an attack (ARCHITECTURE 20)."""
     answer_set_f1: float
     citation_validity: float
     citation_precision: float

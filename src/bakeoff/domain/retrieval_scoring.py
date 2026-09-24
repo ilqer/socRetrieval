@@ -21,6 +21,7 @@ from bakeoff.domain.metrics import (
     ClassRetrievalMetrics,
     PointLookupRetrievalMetrics,
     PrecedentRetrievalMetrics,
+    QueryOutcome,
     RetrievalMetrics,
     ScoringRequest,
 )
@@ -63,6 +64,25 @@ class RankedListScorer:
             index_size_bytes=request.index_statistics.size_bytes,
         )
 
+    def score_each_query(
+        self, results: Sequence[RetrievalResult], request: ScoringRequest
+    ) -> tuple[QueryOutcome, ...]:
+        """What each answerable query scored on its own, one value per metric the class reports.
+
+        Null queries have no outcome, as they have no place in any mean (module docstring), so a
+        column's mean over these outcomes is the value `score` reports for it.
+        """
+        return tuple(
+            QueryOutcome(
+                query_id=result.query_id,
+                value_by_metric_name=_values_of_one_query(
+                    result, request.gold_for(result.query_id), request
+                ),
+            )
+            for result in results
+            if not request.is_null_query(result.query_id)
+        )
+
 
 type ScoredQueries = Sequence[tuple[RetrievalResult, GoldSet]]
 
@@ -96,6 +116,25 @@ def _per_class_metrics(answerable: ScoredQueries, request: ScoringRequest) -> Cl
             for depth in request.recall_depths
         },
     )
+
+
+def _values_of_one_query(
+    result: RetrievalResult, gold: GoldSet, request: ScoringRequest
+) -> dict[str, float]:
+    """Named as `result_rows` names the means; a test holds the two spellings together."""
+    values = {f"recall_at_{depth}": _recall(result, gold, depth) for depth in request.recall_depths}
+    if request.query_class is QueryClass.POINT_LOOKUP:
+        values |= {f"hit_at_{depth}": _hit(result, gold, depth) for depth in request.hit_depths}
+        values["mrr"] = _reciprocal_rank(result, gold)
+    elif request.query_class is QueryClass.PRECEDENT:
+        values["ndcg_at_10"] = _ndcg(result, gold, request.precedent_depth)
+        values["incident_recall_at_10"] = _group_recall(result, gold, request.precedent_depth)
+    else:
+        for depth in request.recall_depths:
+            step_recall = _group_recall(result, gold, depth)
+            values[f"step_recall_at_{depth}"] = step_recall
+            values[f"all_steps_found_at_{depth}"] = float(step_recall == 1.0)
+    return values
 
 
 def _recall(result: RetrievalResult, gold: GoldSet, depth: int) -> float:

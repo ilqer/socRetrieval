@@ -157,6 +157,29 @@ def test_events_with_the_same_timestamp_are_ordered_by_identifier() -> None:
     assert chain_gold(seed("r1"), tied).event_ids == ("a9", "z9")
 
 
+# ---- the order that covers every group first ----------------------------------------------------
+
+
+def test_coverage_order_takes_every_steps_earliest_event_before_any_second() -> None:
+    """r2's chain is T1110 (b1), T1078 (b2, b3), T1048 (b4): cut at three, it holds all three."""
+    gold = chain_gold(seed("r2"), RUNG)
+
+    assert gold.event_ids_in_coverage_order() == ("b1", "b2", "b4", "b3")
+
+
+def test_coverage_order_takes_every_incidents_earliest_event_before_any_second() -> None:
+    gold = precedent_gold(seed("r1", "T1078"), RUNG)  # r2/T1078 (b2, b3), r3/T1078 (c1)
+
+    assert gold.event_ids_in_coverage_order() == ("b2", "c1", "b3")
+
+
+def test_coverage_order_of_gold_with_no_groups_is_its_time_order() -> None:
+    """A point lookup has no groups: every event is its own finding, and time order stands."""
+    gold = compute_gold(make_query("PL-9", predicate=equals_predicate("user_name", "bob")), RUNG)
+
+    assert gold.event_ids_in_coverage_order() == gold.event_ids == ("n2",)
+
+
 # ---- the dispatcher routes by class -------------------------------------------------------------
 
 

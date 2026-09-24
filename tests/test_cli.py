@@ -30,12 +30,13 @@ def test_the_summary_counts_what_the_protocol_holds(capsys: pytest.CaptureFixtur
     assert summary["corpus_count"] > 0
 
 
-def test_no_corpus_digest_is_pinned_before_anything_is_fetched(
+def test_only_the_fetched_corpus_has_its_digest_pinned(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """AIT-LDS is the one corpus fetched so far; every other digest is still pending."""
     assert main(["config", "show", "--json"]) == 0
     summary = json.loads(capsys.readouterr().out)
-    assert summary["corpora_with_pinned_digest"] == 0
+    assert summary["corpora_with_pinned_digest"] == 1
 
 
 def test_the_arm_listing_names_what_is_actually_registered(

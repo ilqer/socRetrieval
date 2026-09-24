@@ -7,6 +7,9 @@ convention anyone has to remember.
 
 Gold is computed once per cell and shared by every arm and every configuration measured in it:
 it is a function of the query and the rung, and nothing an arm does can change it.
+
+Every measurement, on either split, reaches the progress trail the moment it is scored. The
+results table still commits whole or not at all; the trail is what a sweep that dies keeps.
 """
 
 from __future__ import annotations
@@ -15,11 +18,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from bakeoff.application.arm_registry import ArmDependencies, build_arm
-from bakeoff.application.ports import ResultSink, RetrievalScorer, Retriever
-from bakeoff.domain.errors import InvalidConfigurationError, SelectionSplitViolationError
+from bakeoff.application.ports import ResultSink, RetrievalScorer, Retriever, SweepProgress
+from bakeoff.domain.errors import (
+    EmptyGoldSetError,
+    InvalidConfigurationError,
+    SelectionSplitViolationError,
+)
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.gold import GoldSet, compute_gold
-from bakeoff.domain.metrics import RetrievalMetrics, ScoringRequest
+from bakeoff.domain.metrics import QueryOutcome, RetrievalMetrics, ScoringRequest
 from bakeoff.domain.pipeline_stages import Stage, StageCache, StagedPipeline
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
@@ -27,7 +34,12 @@ from bakeoff.domain.query_split import QuerySplit, SplitRole
 from bakeoff.domain.result_rows import retrieval_result_row
 from bakeoff.domain.retrieval import RetrievalResult
 from bakeoff.domain.run_configuration import RunConfiguration
-from bakeoff.domain.sweep_plan import ClosedSelection, SelectedConfiguration, SweepPlan
+from bakeoff.domain.sweep_plan import (
+    ClosedSelection,
+    MeasuredConfiguration,
+    SelectedConfiguration,
+    SweepPlan,
+)
 
 SELECTION_METRIC_PATH = "sweep.selection_metric"
 
@@ -39,6 +51,7 @@ class SweepDependencies:
     arms: ArmDependencies
     scorer: RetrievalScorer
     sink: ResultSink
+    progress: SweepProgress
     split: QuerySplit
     queries: tuple[EvaluationQuery, ...]
     slice_by_rung_size: Mapping[int, CorpusSlice]
@@ -53,8 +66,25 @@ class _Cell:
 
     rung_size: int
     query_class: QueryClass
+    split_role: SplitRole
     queries: tuple[EvaluationQuery, ...]
     gold_by_query_id: Mapping[str, GoldSet]
+
+
+@dataclass(slots=True)
+class _Tally:
+    """How far through one split the sweep is, for the progress trail."""
+
+    planned_count: int
+    measured_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _Measured:
+    """One configuration in one cell: its means, and what each query scored on its own."""
+
+    metrics: RetrievalMetrics
+    outcomes: tuple[QueryOutcome, ...]
 
 
 class RetrievalSweep:
@@ -71,11 +101,15 @@ class RetrievalSweep:
     def select(self, plan: SweepPlan) -> ClosedSelection:
         """Each arm's single configuration per cell, chosen on the tuning split alone."""
         self._require_a_side_for_every_query(plan)
+        tally = _Tally(
+            planned_count=len(plan.cells) * sum(arm.swept_configuration_count for arm in plan.arms)
+        )
         chosen: list[SelectedConfiguration] = []
-        for rung_size, query_class in plan.cells:
-            cell = self._cell(plan, rung_size, query_class, SplitRole.TUNING)
+        for cell in self._every_cell(plan, SplitRole.TUNING):
             for arm in plan.arms:
-                chosen.append(self._best_configuration(plan, cell, arm.arm_id, arm.options_to_try))
+                chosen.append(
+                    self._best_configuration(plan, cell, arm.arm_id, arm.options_to_try, tally)
+                )
         return ClosedSelection(corpus_id=plan.corpus_id, chosen=tuple(chosen))
 
     def report(self, plan: SweepPlan, selection: ClosedSelection) -> None:
@@ -89,8 +123,9 @@ class RetrievalSweep:
             raise InvalidConfigurationError(
                 f"selection was closed for {selection.corpus_id}, not {plan.corpus_id}"
             )
-        for rung_size, query_class in plan.cells:
-            cell = self._cell(plan, rung_size, query_class, SplitRole.REPORTING)
+        tally = _Tally(planned_count=len(plan.cells) * len(plan.arms))
+        for cell in self._every_cell(plan, SplitRole.REPORTING):
+            rung_size, query_class = cell.rung_size, cell.query_class
             for arm in plan.arms:
                 if not selection.covers(arm.arm_id, rung_size, query_class):
                     raise SelectionSplitViolationError(
@@ -98,10 +133,16 @@ class RetrievalSweep:
                         f"{rung_size}/{query_class.value}, so the reporting split stays unread"
                     )
                 configuration = selection.for_cell(arm.arm_id, rung_size, query_class)
+                if not arm.offers(configuration.options):
+                    raise SelectionSplitViolationError(
+                        f"{arm.arm_id} was selected at {rung_size}/{query_class.value} with "
+                        f"{dict(configuration.options)}, which the plan never offered; measuring "
+                        "it on the reporting split would be choosing there"
+                    )
                 run = self._run_configuration(plan, cell, arm.arm_id, configuration.options)
-                self._dependencies.sink.record_retrieval(
-                    run, self._measure(plan, cell, arm.arm_id, configuration.options)
-                )
+                measured = self._measure(plan, cell, run, tally)
+                self._dependencies.sink.record_retrieval(run, measured.metrics)
+                self._dependencies.sink.record_query_outcomes(run, measured.outcomes)
         self._dependencies.sink.commit()
 
     def _best_configuration(
@@ -110,11 +151,12 @@ class RetrievalSweep:
         cell: _Cell,
         arm_id: str,
         options_to_try: Sequence[Mapping[str, ProtocolValue]],
+        tally: _Tally,
     ) -> SelectedConfiguration:
         metric_name = self._selection_metric(cell.query_class)
         scored = [
             (
-                self._selection_score(plan, cell, arm_id, options, metric_name),
+                self._selection_score(plan, cell, arm_id, options, metric_name, tally),
                 position,
                 options,
             )
@@ -140,9 +182,10 @@ class RetrievalSweep:
         arm_id: str,
         options: Mapping[str, ProtocolValue],
         metric_name: str,
+        tally: _Tally,
     ) -> float:
         run = self._run_configuration(plan, cell, arm_id, options)
-        row = retrieval_result_row(run, self._measure(plan, cell, arm_id, options))
+        row = retrieval_result_row(run, self._measure(plan, cell, run, tally).metrics)
         try:
             score = row[metric_name]
         except KeyError as absent:
@@ -153,19 +196,32 @@ class RetrievalSweep:
         return float(score)
 
     def _measure(
-        self,
-        plan: SweepPlan,
-        cell: _Cell,
-        arm_id: str,
-        options: Mapping[str, ProtocolValue],
-    ) -> RetrievalMetrics:
-        arm = build_arm(arm_id, self._dependencies.arms, options)
+        self, plan: SweepPlan, cell: _Cell, run: RunConfiguration, tally: _Tally
+    ) -> _Measured:
+        clock = self._dependencies.arms.clock
+        started_seconds = clock.monotonic_seconds()
+        arm = build_arm(run.arm_id, self._dependencies.arms, run.arm_options)
         statistics = arm.index(self._corpus_slice(plan, cell.rung_size))
         request = ScoringRequest.from_protocol(
             self._dependencies.arms.protocol, cell.query_class, cell.gold_by_query_id, statistics
         )
         results = self._retrieve_every_query(arm, cell, request.deepest_metric_depth)
-        return self._dependencies.scorer.score(results, request)
+        metrics = self._dependencies.scorer.score(results, request)
+        tally.measured_count += 1
+        self._dependencies.progress.record_measured(
+            MeasuredConfiguration(
+                split_role=cell.split_role,
+                run_configuration=run,
+                metrics=metrics,
+                selection_metric=self._selection_metric(cell.query_class),
+                measurement_seconds=clock.monotonic_seconds() - started_seconds,
+                measured_count=tally.measured_count,
+                planned_count=tally.planned_count,
+            )
+        )
+        return _Measured(
+            metrics=metrics, outcomes=self._dependencies.scorer.score_each_query(results, request)
+        )
 
     def _retrieve_every_query(
         self, arm: Retriever, cell: _Cell, depth: int
@@ -188,6 +244,14 @@ class RetrievalSweep:
             raise InvalidConfigurationError(
                 f"{plan.corpus_id}: the split assigns no side to {unassigned}"
             )
+
+    def _every_cell(self, plan: SweepPlan, role: SplitRole) -> tuple[_Cell, ...]:
+        """Every cell of the plan on one side of the split, each built and checked before any arm
+        is measured, so a cell that cannot be measured is refused at the start of a sweep rather
+        than hours into it. Gold is cached per cell, so building it first costs nothing later."""
+        return tuple(
+            self._cell(plan, rung_size, query_class, role) for rung_size, query_class in plan.cells
+        )
 
     def _cell(
         self, plan: SweepPlan, rung_size: int, query_class: QueryClass, role: SplitRole
@@ -215,11 +279,23 @@ class RetrievalSweep:
                     else ""
                 )
             )
+        gold_by_query_id = self._gold_for_cell(plan, rung_size, query_class, queries)
+        # A query with empty gold is a null query, which every recall-shaped metric leaves out.
+        # A cell of nothing else has no mean to report: its row would read as zeros beside an
+        # empty per-query table no paired test can read, and the sink would refuse that table only
+        # at commit, after every other cell had been measured. Refused here, before any arm runs.
+        if all(gold.is_null_query for gold in gold_by_query_id.values()):
+            raise EmptyGoldSetError(
+                f"{plan.corpus_id}/{query_class.value}/{rung_size} has no answerable {role.value} "
+                f"query: every one has an empty gold set at this rung, "
+                f"{sorted(gold_by_query_id)}"
+            )
         return _Cell(
             rung_size=rung_size,
             query_class=query_class,
+            split_role=role,
             queries=queries,
-            gold_by_query_id=self._gold_for_cell(plan, rung_size, query_class, queries),
+            gold_by_query_id=gold_by_query_id,
         )
 
     def _gold_for_cell(

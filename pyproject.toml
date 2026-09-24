@@ -6,7 +6,9 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "bm25s>=0.2.13",
     "drain3>=0.9.11",
-    "duckdb>=1.5.5",
+    # Windows Smart App Control blocks the 1.5.5 wheel's _duckdb DLL; 1.5.4 loads.
+    "duckdb>=1.5.5; sys_platform != 'win32'",
+    "duckdb==1.5.4; sys_platform == 'win32'",
     "numpy>=2.1",
     "pyarrow>=25.0.1",
 ]
@@ -14,7 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 # Extras, not a dependency group: `uv sync --all-groups` skips these, so the laptop that writes
 # the code stays torch-free and the GPU box runs `uv sync --all-extras`.
-dense = ["sentence-transformers>=3.0"]
+dense = ["sentence-transformers>=3.0", "torch>=2.13"]
 classical = ["scikit-learn>=1.5"]
 # A0 measures the rung against a model's context window, which only that model's tokeniser can
 # do. Its own extra rather than part of `dense`: counting tokens is not the embedding stack, and
@@ -39,6 +41,16 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bakeoff"]
+
+# PyPI's Windows torch wheel is CPU-only, so on the GPU box a plain resolve would embed on the CPU
+# without a word. torch is named in `dense` only so that this source applies; macOS keeps PyPI.
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }]
 
 [tool.ruff]
 line-length = 100
@@ -66,6 +78,8 @@ select = [
 "src/bakeoff/entrypoints/corpus_commands.py" = ["T20"]
 "src/bakeoff/entrypoints/gold_commands.py" = ["T20"]
 "src/bakeoff/entrypoints/sweep_commands.py" = ["T20"]
+"src/bakeoff/entrypoints/report_commands.py" = ["T20"]
+"src/bakeoff/entrypoints/verdict_commands.py" = ["T20"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

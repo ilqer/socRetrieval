@@ -1,0 +1,2115 @@
+{
+  "format_version": 1,
+  "protocol_version": "1.0.0",
+  "seed": 20260918,
+  "tuning_share": 0.3,
+  "assignments": [
+    {
+      "query_id": "CH-0001",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0001",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0002",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0001",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0003",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0003",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0004",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0003",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0005",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0005",
+      "role": "tuning"
+    },
+    {
+      "query_id": "CH-0006",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0005",
+      "role": "tuning"
+    },
+    {
+      "query_id": "CH-0007",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0007",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0008",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0007",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0009",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0009",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0010",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0009",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0011",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0011",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0012",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0011",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0013",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0013",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0014",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0013",
+      "role": "reporting"
+    },
+    {
+      "query_id": "CH-0015",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0015",
+      "role": "tuning"
+    },
+    {
+      "query_id": "CH-0016",
+      "corpus": "ait_lds",
+      "class": "CHAIN",
+      "cluster_id": "CH-0015",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0001",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0001",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0002",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0002",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0003",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0003",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0004",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0004",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0005",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0005",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0006",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0006",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0007",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0007",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0008",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0008",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0009",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0009",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0010",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0010",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0011",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0011",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0012",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0012",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0013",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0013",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0014",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0014",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0015",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0015",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0016",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0016",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0017",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0017",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0018",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0018",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0019",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0019",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0020",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0020",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0021",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0021",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0022",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0022",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0023",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0023",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0024",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0024",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0025",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0025",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0026",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0026",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0027",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0027",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0028",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0028",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0029",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0029",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0030",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0030",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0031",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0031",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0032",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0032",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0033",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0033",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0034",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0034",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0035",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0035",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0036",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0036",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0037",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0037",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0038",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0038",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0039",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0039",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0040",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0040",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0041",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0041",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0042",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0042",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0043",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0043",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0044",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0044",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0045",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0045",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0046",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0046",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0047",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0047",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0048",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0048",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0049",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0049",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0050",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0050",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0051",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0051",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0052",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0052",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0053",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0053",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0054",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0054",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0055",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0055",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0056",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0056",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0057",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0057",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0058",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0058",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0059",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0059",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0060",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0060",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0061",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0061",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0062",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0062",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0063",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0063",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0064",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0064",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0065",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0065",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0066",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0066",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0067",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0067",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0068",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0068",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0069",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0069",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0070",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0070",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0071",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0071",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0072",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0072",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0073",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0073",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0074",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0074",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0075",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0075",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0076",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0076",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0077",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0077",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0078",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0078",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0079",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0079",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0080",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0080",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0081",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0081",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0082",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0082",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0083",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0083",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0084",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0084",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0085",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0085",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0086",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0086",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0087",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0087",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0088",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0088",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0089",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0089",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0090",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0090",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0091",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0091",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0092",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0092",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0093",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0093",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0094",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0094",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0095",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0095",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0096",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0096",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0097",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0097",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0098",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0098",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0099",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0099",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0100",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0100",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0101",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0101",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0102",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0102",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0103",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0103",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0104",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0104",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0105",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0105",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0106",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0106",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0107",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0107",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0108",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0108",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0109",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0109",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0110",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0110",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0111",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0111",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0112",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0112",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0113",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0113",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0114",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0114",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0115",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0115",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0116",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0116",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0117",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0117",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0118",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0118",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0119",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0119",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0120",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0120",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0121",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0121",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0122",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0122",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0123",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0123",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0124",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0124",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0125",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0125",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0126",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0126",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0127",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0127",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0128",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0128",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0129",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0129",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0130",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0130",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0131",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0131",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0132",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0132",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0133",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0133",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0134",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0134",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0135",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0135",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0136",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0136",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0137",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0137",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0138",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0138",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0139",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0139",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0140",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0140",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0141",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0141",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0142",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0142",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0143",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0143",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0144",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0144",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0145",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0145",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0146",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0146",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0147",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0147",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0148",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0148",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0149",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0149",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0150",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0150",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0151",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0151",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0152",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0152",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0153",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0153",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0154",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0154",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0155",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0155",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0156",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0156",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0157",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0157",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0158",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0158",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0159",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0159",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0160",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0160",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0161",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0161",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0162",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0162",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0163",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0163",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0164",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0164",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0165",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0165",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0166",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0166",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0167",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0167",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0168",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0168",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0169",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0169",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0170",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0170",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0171",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0171",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PL-0172",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0172",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0173",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0173",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0174",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0174",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0175",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0175",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0176",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0176",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0177",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0177",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0178",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0178",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0179",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0179",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0180",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0180",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PL-0181",
+      "corpus": "ait_lds",
+      "class": "POINT_LOOKUP",
+      "cluster_id": "PL-0181",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0001",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0001",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0002",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0002",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0003",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0003",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0004",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0004",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0005",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0005",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0006",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0006",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0007",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0007",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0008",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0008",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0009",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0009",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0010",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0010",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0011",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0011",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0012",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0012",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0013",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0013",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0014",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0014",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0015",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0015",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0016",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0016",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0017",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0017",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0018",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0018",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0019",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0019",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0020",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0020",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0021",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0021",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0022",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0022",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0023",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0023",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0024",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0024",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0025",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0025",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0026",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0026",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0027",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0027",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0028",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0028",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0029",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0029",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0030",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0030",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0031",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0031",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0032",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0032",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0033",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0033",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0034",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0034",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0035",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0035",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0036",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0036",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0037",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0037",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0038",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0038",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0039",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0039",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0040",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0040",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0041",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0041",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0042",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0042",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0043",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0043",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0044",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0044",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0045",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0045",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0046",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0046",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0047",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0047",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0048",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0048",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0049",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0049",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0050",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0050",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0051",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0051",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0052",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0052",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0053",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0053",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0054",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0054",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0055",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0055",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0056",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0056",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0057",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0057",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0058",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0058",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0059",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0059",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0060",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0060",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0061",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0061",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0062",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0062",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0063",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0063",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0064",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0064",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0065",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0065",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0066",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0066",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0067",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0067",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0068",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0068",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0069",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0069",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0070",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0070",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0071",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0071",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0072",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0072",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0073",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0073",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0074",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0074",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0075",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0075",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0076",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0076",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0077",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0077",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0078",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0078",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0079",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0079",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0080",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0080",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0081",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0081",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0082",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0082",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0083",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0083",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0084",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0084",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0085",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0085",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0086",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0086",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0087",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0087",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0088",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0088",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0089",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0089",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0090",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0090",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0091",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0091",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0092",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0092",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0093",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0093",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0094",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0094",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0095",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0095",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0096",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0096",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0097",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0097",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0098",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0098",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0099",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0099",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0100",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0100",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0101",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0101",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0102",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0102",
+      "role": "tuning"
+    },
+    {
+      "query_id": "PR-0103",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0103",
+      "role": "reporting"
+    },
+    {
+      "query_id": "PR-0104",
+      "corpus": "ait_lds",
+      "class": "PRECEDENT",
+      "cluster_id": "PR-0104",
+      "role": "tuning"
+    }
+  ]
+}

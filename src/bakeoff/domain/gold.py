@@ -37,6 +37,24 @@ class GoldSet:
         """NullQueryRequiresAbstention: an empty gold set means the right answer is to abstain."""
         return not self.event_ids
 
+    def event_ids_in_coverage_order(self) -> tuple[str, ...]:
+        """Every group's earliest event, then every group's second, and so on.
+
+        Cut at any depth, this list finds as many groups as that depth allows, and every member is
+        still gold, so it is the ceiling for the group metrics and the event metrics at once. Time
+        order is not: a long first step fills a top ten on its own. Gold with no groups (a point
+        lookup, where each event is its own finding) keeps its time order.
+        """
+        if not self.groups:
+            return self.event_ids
+        longest_group_size = max(len(group.event_ids) for group in self.groups)
+        return tuple(
+            group.event_ids[position]
+            for position in range(longest_group_size)
+            for group in self.groups
+            if position < len(group.event_ids)
+        )
+
 
 def compute_gold(query: EvaluationQuery, rung_events: Iterable[NormalizedEvent]) -> GoldSet:
     """The gold set of one query at the rung whose events are given."""

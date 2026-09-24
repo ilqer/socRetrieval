@@ -58,9 +58,46 @@ uv run bakeoff gold split    --queries $Q --output <split.json>      # drawn onc
 ```
 
 `corpus build --queries` pins every query's bedrock into the smallest rung it is used at.
-`gold validate` exits 1 and names each violated rule; without the three `--minimum-*` flags it
-demands the protocol's counts, which a ten-query fixture cannot meet. Pass `--split` to check a
-split file against the queries too. See ARCHITECTURE.md section 18 for the schema and the rules.
+`gold validate` exits 1 and names each violated rule; without the `--minimum-*` flags it demands
+the protocol's counts, which a ten-query fixture cannot meet. Each flag takes `N` for every class
+or `CLASS=N` for one class and may be repeated; `--null-case-share-target` takes the same forms.
+Pass `--split` to check a split file against the queries too. See ARCHITECTURE.md section 18 for
+the schema and the rules.
+
+## Mode R: sweeps and the decision tables
+
+```bash
+S=ground_truth/ait_lds_split.json; Q=ground_truth/ait_lds_queries.jsonl
+uv run bakeoff run sweep --corpus ait_lds --data-root <dir> --queries $Q --split $S \
+    --plan config/sweeps/ait_lds_mode_r.toml --report --json > selection.json
+uv run bakeoff run sweep ... --report --selection selection.json   # report again, no reselection
+uv run bakeoff report tables --run-directory <runs>/<run id> --queries $Q --output tables.md
+```
+
+Selection reads the tuning split and reporting reads the other, once, for the configurations
+selection closed on. Every configuration measured is appended to `<run id>.progress.jsonl` beside
+the run. A reported run holds `retrieval/` (the means) and `per_query/` (each query's value, which
+the paired tests read). `report tables` decides each cell among the retrieval arms (paired
+bootstrap or exact McNemar, Holm within the cell), lists the controls beside them, and marks a
+cell underpowered, with its minimum detectable difference, when the class has fewer seeds than
+the protocol's floor.
+
+## Mode E: verdicts
+
+```bash
+uv run bakeoff run verdicts --corpus ait_lds --data-root <dir> --queries $Q --split $S \
+    --plan config/sweeps/ait_lds_mode_r.toml --selection selection.json \
+    --generator local-server --generator-model qwen3-8b --tokenizer-model Qwen/Qwen3-8B \
+    --cases-per-cell 40
+uv run bakeoff run verdicts ... --plan config/sweeps/ait_lds_mode_e.toml   # A5, A6: no selection
+```
+
+`local-server` speaks the OpenAI-compatible chat endpoint (llama.cpp, Ollama, LM Studio, vLLM) at
+`--server-url` or `BAKEOFF_LOCAL_SERVER_URL` (default `http://127.0.0.1:8080`); A5 and A6 run their
+agent loop on the same server. `manual-transcript --transcript-directory <dir>` writes each case's
+prompt to `<dir>/prompts/batch-NNN.md` and exits 3; paste each reply into
+`<dir>/responses/batch-NNN.json` under its case id and run again. Verdict tables land in the run's
+`verdict/` directory.
 
 ## Data
 

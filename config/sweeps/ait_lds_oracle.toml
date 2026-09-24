@@ -1,0 +1,18 @@
+# C0 alone, at the 10k and 100k rungs, for the three query classes. Read by `bakeoff run sweep --plan`.
+#
+# Rerun after the oracle began cutting gold in coverage order rather than time order (2026-09-24):
+# in `ait_lds_mode_r.toml`'s run (run-20260924T040239Z) the oracle's CHAIN step recall at 10 was
+# 0.125, below the arms it is the ceiling for, because a chain's first step filled its top ten.
+# That run's other arms are unaffected and stand; its C0 rows are replaced by this plan's. The 1k
+# plan is POINT_LOOKUP only, where gold has no groups and the order is unchanged, so it is not rerun.
+# C0 builds nothing and reads no model, so the rerun costs minutes.
+
+corpus_id = "ait_lds"
+rung_sizes = [10000, 100000]
+query_classes = ["POINT_LOOKUP", "PRECEDENT", "CHAIN"]
+
+[[arms]]
+arm_id = "c0_oracle"
+options = [
+  {  },
+]

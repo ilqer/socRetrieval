@@ -28,7 +28,7 @@ from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.retrieval import IndexedDocument, ScoredDocument
 from event_builders import make_event
-from fake_embedding_model import FakeEmbeddingModel
+from fake_embedding_model import SECONDS_PER_DOCUMENT, FakeEmbeddingModel
 from fake_lexical_index import FakeLexicalIndex
 from fake_reranker import FakeReranker
 from fake_token_counter import FakeTokenCounter
@@ -116,6 +116,8 @@ def test_the_hybrid_reports_both_legs_as_one_index(protocol: ProtocolConstants) 
 
     assert statistics.document_count == len(EVENTS)
     assert statistics.size_bytes > 0
+    # The dense leg's cost is its embedding; the vector index alone reports none.
+    assert statistics.build_seconds >= SECONDS_PER_DOCUMENT * len(EVENTS)
 
 
 def test_the_hybrid_ranks_a_document_both_legs_found_above_one_only_one_found(

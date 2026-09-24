@@ -35,6 +35,7 @@ from bakeoff.application.ground_truth_validation import (
     RULE_SEED_MATCHES_CORPUS_LABELS,
     RULE_SPLIT_COVERS_EVERY_QUERY,
     RULE_SPLIT_IS_REPRODUCIBLE_FROM_SEED,
+    ClassFloor,
     GroundTruthScope,
     GroundTruthTargets,
     validate_ground_truth,
@@ -431,6 +432,35 @@ def test_a_class_with_too_few_null_cases_is_rejected() -> None:
     targets = replace(TARGETS, minimum_null_cases_per_class=2, null_case_share_target=0.0)
 
     assert violated_rules(good_queries(), targets=targets) == {RULE_CLASS_MEETS_MINIMUM_NULL_CASES}
+
+
+def test_a_class_held_to_its_own_floor_is_spared_the_shared_one() -> None:
+    """Every class falls short of 100 seeds; PRECEDENT's own floor of one spares it alone."""
+    spared = ClassFloor(
+        minimum_cases=1,
+        minimum_null_cases=0,
+        minimum_answerable_malicious_cases=0,
+        null_case_share_target=0.0,
+    )
+    targets = replace(
+        TARGETS, minimum_cases_per_class=100, class_floors={QueryClass.PRECEDENT: spared}
+    )
+
+    report = validate_ground_truth(good_queries(), SCOPE, targets, None)
+
+    short = [v.detail for v in report.violations if v.rule == RULE_CLASS_MEETS_MINIMUM_CASE_COUNT]
+    assert any(detail.startswith("POINT_LOOKUP") for detail in short)
+    assert any(detail.startswith("CHAIN") for detail in short)
+    assert not any(detail.startswith("PRECEDENT") for detail in short)
+
+
+def test_a_class_without_its_own_floor_keeps_the_shared_one() -> None:
+    assert TARGETS.floor_for(QueryClass.CHAIN) == ClassFloor(
+        minimum_cases=TARGETS.minimum_cases_per_class,
+        minimum_null_cases=TARGETS.minimum_null_cases_per_class,
+        minimum_answerable_malicious_cases=TARGETS.minimum_answerable_malicious_cases_per_class,
+        null_case_share_target=TARGETS.null_case_share_target,
+    )
 
 
 def test_a_class_with_too_few_answerable_malicious_cases_is_rejected() -> None:

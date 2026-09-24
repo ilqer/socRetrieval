@@ -1,0 +1,19 @@
+# Embedding-model choice for AIT-LDS at the smallest rung (ARCHITECTURE.md section 16: choose the
+# model at 1k, then hold it fixed). Two of the protocol's four candidates produce the frozen 1024
+# dimensions through sentence-transformers unchanged; all-mpnet-base-v2 (768) and nomic-embed-text
+# (768, remote code) would need a dimensions option and a trust_remote_code path first. POINT_LOOKUP
+# only, because it is the one class with tuning queries at 1k.
+
+corpus_id = "ait_lds"
+rung_sizes = [1000]
+query_classes = ["POINT_LOOKUP"]
+
+# A2 dense: model x instruction prefix, protocol rendering.
+[[arms]]
+arm_id = "a2_dense"
+options = [
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = true },
+  { embedding_model = "Qwen/Qwen3-Embedding-0.6B", query_instruction_prefix = false },
+  { embedding_model = "BAAI/bge-m3", query_instruction_prefix = true },
+  { embedding_model = "BAAI/bge-m3", query_instruction_prefix = false },
+]

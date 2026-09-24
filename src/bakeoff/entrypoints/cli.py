@@ -12,6 +12,7 @@ from bakeoff.domain.protocol import ParameterStatus
 from bakeoff.entrypoints.compose import CONFIG_DIRECTORY_VARIABLE, Composition, compose
 from bakeoff.entrypoints.corpus_commands import register_corpus_commands
 from bakeoff.entrypoints.gold_commands import register_gold_commands
+from bakeoff.entrypoints.report_commands import register_report_commands
 from bakeoff.entrypoints.sweep_commands import register_sweep_commands
 
 
@@ -50,6 +51,7 @@ def _build_parser() -> argparse.ArgumentParser:
     register_corpus_commands(subcommands)
     register_gold_commands(subcommands)
     register_sweep_commands(subcommands)
+    register_report_commands(subcommands)
 
     return parser
 

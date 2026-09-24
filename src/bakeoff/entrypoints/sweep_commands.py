@@ -4,23 +4,34 @@ Two steps at the command line because they are two steps in the protocol. `selec
 tuning split and prints what it chose; `--report` reads the reporting split, and only for the
 configurations selection already closed on. Running the second without the first is not possible,
 which is the point: the reporting split is touched once, by the winner, after selection is closed.
+`--selection` reads a closed selection a previous run printed and reports it again, for the same
+winners only (`closed_selection_file`), and only if it was closed on this corpus, this plan and
+this split; `--json` prints the digests that say so. A selection printed before those digests
+existed is read only with `--allow-unpinned-selection`, which stderr records.
+
+Every configuration measured, on either split, is written to `<run_id>.progress.jsonl` beside the
+run and narrated on stderr as it finishes, so a sweep that dies keeps what it measured. Stdout
+stays the selection alone, which `--json` callers parse.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
+import sys
 from pathlib import Path
 
-from bakeoff import __version__
-from bakeoff.adapters.environment import resolve_data_root
+from bakeoff.adapters.closed_selection_file import (
+    SelectionPin,
+    pin_selection,
+    render_closed_selection,
+)
 from bakeoff.adapters.parquet_result_sink import ParquetResultSink
 from bakeoff.adapters.query_split_file import read_query_split
 from bakeoff.adapters.sweep_plan_file import read_sweep_plan
+from bakeoff.adapters.sweep_progress_file import SweepProgressFile
 from bakeoff.application.retrieval_sweep import RetrievalSweep, SweepDependencies
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.retrieval_scoring import RankedListScorer
-from bakeoff.domain.run_manifest import RunManifest
 from bakeoff.domain.sweep_plan import ClosedSelection, SweepPlan
 from bakeoff.entrypoints.compose import Composition, arm_dependencies
 from bakeoff.entrypoints.corpus_commands import (
@@ -30,8 +41,12 @@ from bakeoff.entrypoints.corpus_commands import (
     plan_corpus_work,
     stored_slices,
 )
-
-RUNS_DIRECTORY_NAME = "runs"
+from bakeoff.entrypoints.run_outputs import run_manifest_of, runs_root_of
+from bakeoff.entrypoints.verdict_commands import (
+    add_unpinned_selection_argument,
+    read_selection_argument,
+    register_verdict_command,
+)
 
 
 def register_sweep_commands(
@@ -54,13 +69,28 @@ def register_sweep_commands(
         help="after selecting, measure the chosen configurations on the reporting split and "
         "write the results table",
     )
+    sweep.add_argument(
+        "--selection",
+        type=Path,
+        default=None,
+        help="report the closed selection a previous `--json` run printed, instead of selecting "
+        "again; needs --report",
+    )
+    add_unpinned_selection_argument(sweep)
     sweep.add_argument("--runs-root", type=Path, default=None, help="default: <data-root>/runs")
     sweep.add_argument("--json", action="store_true", help="emit machine-readable output")
     sweep.set_defaults(run=_sweep)
+    register_verdict_command(actions)
 
 
 def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
     plan = read_sweep_plan(arguments.plan)
+    pin = pin_selection(plan.corpus_id, arguments.plan, arguments.split)
+    if arguments.selection is not None and not arguments.report:
+        raise InvalidConfigurationError(
+            "--selection reports a closed selection again, so it needs --report; to select, "
+            "leave it out"
+        )
     corpus = plan_corpus_work(composition, arguments)
     if corpus.options.corpus_id != plan.corpus_id:
         raise InvalidConfigurationError(
@@ -71,12 +101,16 @@ def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
             "run sweep needs --queries; a sweep with no ground truth measures nothing"
         )
 
-    sink = _result_sink(composition, arguments, plan)
+    manifest = run_manifest_of(composition, plan)
+    runs_root = runs_root_of(arguments)
+    progress = SweepProgressFile(runs_root, manifest.run_id, composition.clock, sys.stderr)
+    print(f"progress trail: {progress.path}", file=sys.stderr, flush=True)
     sweep = RetrievalSweep(
         SweepDependencies(
             arms=arm_dependencies(composition, corpus.store),
             scorer=RankedListScorer(),
-            sink=sink,
+            sink=ParquetResultSink(runs_root, manifest),
+            progress=progress,
             split=read_query_split(arguments.split),
             queries=corpus.queries,
             slice_by_rung_size={
@@ -86,64 +120,44 @@ def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
         )
     )
 
-    selection = sweep.select(plan)
+    printed_pin: SelectionPin | None
+    if arguments.selection is None:
+        selection, printed_pin = sweep.select(plan), pin
+    else:
+        selection, printed_pin = read_selection_argument(
+            arguments.selection,
+            pin,
+            is_plan_compared=True,
+            is_unpinned_allowed=arguments.allow_unpinned_selection,
+        )
     if arguments.report:
         sweep.report(plan, selection)
-    _print_selection(selection, plan, reported=arguments.report, as_json=arguments.json)
+    _print_selection(
+        selection, plan, printed_pin, reported=arguments.report, as_json=arguments.json
+    )
     return 0
 
 
-def _result_sink(
-    composition: Composition, arguments: argparse.Namespace, plan: SweepPlan
-) -> ParquetResultSink:
-    data_root = resolve_data_root(arguments.data_root)
-    runs_root = arguments.runs_root or data_root / RUNS_DIRECTORY_NAME
-    runs_root.mkdir(exist_ok=True)
-    started_at_utc = composition.clock.now_utc()
-    reference = composition.reference_run
-    return ParquetResultSink(
-        runs_root,
-        RunManifest(
-            run_id=started_at_utc.strftime("run-%Y%m%dT%H%M%SZ"),
-            config_hash=reference.config_hash,
-            protocol_version=composition.protocol.version,
-            corpus_manifest_hash=reference.corpus_manifest_hash,
-            code_revision=__version__,
-            lockfile_hash=reference.lockfile_hash,
-            hardware_profile=reference.hardware_profile,
-            started_at_utc=started_at_utc,
-            swept_configuration_count_by_arm_id=plan.swept_configuration_count_by_arm_id,
-        ),
-    )
-
-
 def _print_selection(
-    selection: ClosedSelection, plan: SweepPlan, *, reported: bool, as_json: bool
+    selection: ClosedSelection,
+    plan: SweepPlan,
+    pin: SelectionPin | None,
+    *,
+    reported: bool,
+    as_json: bool,
 ) -> None:
-    chosen = [
-        {
-            "arm_id": configuration.arm_id,
-            "rung_size": configuration.rung_size,
-            "query_class": configuration.query_class.value,
-            "options": dict(configuration.options),
-            "selection_metric": configuration.selection_metric,
-            "selection_score": configuration.selection_score,
-            "swept_configuration_count": configuration.swept_configuration_count,
-        }
-        for configuration in selection.chosen
-    ]
     if as_json:
-        print(json.dumps({"reported": reported, "selected": chosen}, indent=2, sort_keys=True))
+        print(render_closed_selection(selection, pin, reported=reported))
         return
 
     print(f"{plan.corpus_id}: selected on the tuning split")
-    for configuration in chosen:
+    for configuration in selection.chosen:
         print(
-            f"  {configuration['query_class']}/{configuration['rung_size']} "
-            f"{configuration['arm_id']}  {configuration['selection_metric']}="
-            f"{configuration['selection_score']:.4f}  "
-            f"of {configuration['swept_configuration_count']} tried  "
-            f"{configuration['options']}"
+            f"  {configuration.query_class.value}/{configuration.rung_size} "
+            f"{configuration.arm_id}  {configuration.selection_metric}="
+            f"{configuration.selection_score:.4f}  "
+            f"of {configuration.swept_configuration_count} tried  "
+            f"{dict(configuration.options)}"
         )
     print(
         "reported on the reporting split"

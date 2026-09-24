@@ -1,0 +1,55 @@
+# Mode-E plan for the arms that exist only in mode E (protocol 4.1: A0, A5 and A6 have no ranked
+# list), at the 1k rung, where only POINT_LOOKUP has reporting queries. Read by
+# `bakeoff run verdicts --plan`. Each arm tries one configuration, so it needs no selection file;
+# the mode-R arms are run in mode E from their own plans with the selection those sweeps printed.
+#
+# The generator, chosen 2026-09-24 (ARCHITECTURE 6.2 asks for a strong general instruct model, the
+# security-tuned 8B having been demoted on measured evidence): Qwen3-8B, served on the box at 4-bit
+# under the name `qwen3-8b` (llama.cpp `llama-server --alias qwen3-8b`, or an Ollama tag of that
+# name). It fits the 16 GB card with its native 32,768-token window, and it shares its tokeniser's
+# vocabulary with the embedding model already in use.
+#
+# A0 runs at the smallest rung only (BUILD-PLAN phase 3 item 6).
+#   context_window_tokens   32768: Qwen3-8B's native window (131,072 needs YaRN, which the served
+#                           model does not switch on).
+#   prompt_overhead_tokens  480: the largest templated prompt with no evidence over the 301
+#                           queries, measured 2026-09-24 with the Qwen3 tokeniser's vocabulary
+#                           (`domain/prompts.py` at PROMPT_TEMPLATE_ID verdict-prompt-v2). Measure
+#                           again whenever the prompt template changes.
+#   generator_model         the tokeniser A0 counts the rung with.
+#
+# A5 and A6, the agent loops, run on the same model.
+#   agent_model             the name the box serves it under.
+#   agent_prompt            agent-prompt-v1: the wording the agent is shown (`domain/agents.py`,
+#                           AGENT_PROMPT_ID). The arms refuse any other, so a change of wording is
+#                           a new plan and a new config hash rather than a silent pool.
+#   agent_reasoning_effort  none: Qwen3's thinking off for the loop. Measured on this box on
+#                           2026-09-24, one call took 48 s thinking and 3 s not; eighty calls a
+#                           query would take over an hour thinking. Recorded in the options, so a
+#                           thinking run is a different configuration.
+#   context_window_tokens   32768, as for A0. The loop stops, as if its call budget had run out,
+#                           before a call would not fit this less `generator.max_output_tokens`.
+#   generator_model         the tokeniser the conversation is counted with, and each event A6's
+#                           search shows is cut with (`evidence.per_event_token_cap`).
+
+corpus_id = "ait_lds"
+rung_sizes = [1000]
+query_classes = ["POINT_LOOKUP"]
+
+[[arms]]
+arm_id = "a0_long_context"
+options = [
+  { context_window_tokens = 32768, prompt_overhead_tokens = 480, generator_model = "Qwen/Qwen3-8B" },
+]
+
+[[arms]]
+arm_id = "a5_text_to_query"
+options = [
+  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", agent_reasoning_effort = "none", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
+]
+
+[[arms]]
+arm_id = "a6_agent_bm25"
+options = [
+  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", agent_reasoning_effort = "none", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
+]

@@ -1,0 +1,331 @@
+"""The two real generators, tested after (ARCHITECTURE section 13) against what they speak to.
+
+The local server is a real HTTP server on the loopback address answering as an OpenAI-compatible
+endpoint would, so the request, the timeout and the reading of `usage` all run for real. The manual
+path is driven through a whole round: prompts written, replies pasted, replies read back.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+from bakeoff.adapters.local_server_generator import LocalServerGenerator
+from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator, case_id_of
+from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
+from bakeoff.domain.errors import (
+    AwaitingManualResponseError,
+    GeneratorUnavailableError,
+    VerdictSchemaViolationError,
+)
+from bakeoff.domain.prompts import Prompt
+from bakeoff.domain.verdicts import VerdictClassification
+from fake_token_counter import FakeTokenCounter
+from query_builders import make_query
+
+REPLY = json.dumps(
+    {
+        "classification": "benign",
+        "confidence": 0.4,
+        "cited_event_ids": [],
+        "answer_set": [],
+        "rationale": "nothing here answers it",
+        "has_abstained": True,
+    }
+)
+PROMPT = Prompt(system_text="rules", user_text="Question: which address?")
+
+
+class CompletionServer:
+    """Answers every POST with the completion it is told to, and keeps what it was sent."""
+
+    def __init__(self) -> None:
+        self.completion: Mapping[str, object] = {
+            "model": "qwen3-8b",
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": REPLY},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 321, "completion_tokens": 45},
+        }
+        self.requests: list[dict[str, object]] = []
+        self.status = 200
+        self.raw_response: bytes | None = None
+        """Written in place of an answer before the connection is closed, when set: a server
+        that dies partway through replying."""
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 - the name http.server calls
+                length = int(self.headers["Content-Length"])
+                server.requests.append(
+                    {"path": self.path, "body": json.loads(self.rfile.read(length))}
+                )
+                if server.raw_response is not None:
+                    self.wfile.write(server.raw_response)
+                    return
+                body = json.dumps(server.completion).encode("utf-8")
+                self.send_response(server.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_arguments: object) -> None:
+                """Silent: the suite's output is the suite's."""
+
+        self._http = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._http.server_address[1]}"
+        self._thread = threading.Thread(
+            target=self._http.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
+        self._thread.start()
+
+    def close(self) -> None:
+        self._http.shutdown()
+        self._http.server_close()
+
+
+@pytest.fixture
+def completion_server() -> Iterator[CompletionServer]:
+    server = CompletionServer()
+    yield server
+    server.close()
+
+
+class SteppingClock:
+    """A quarter of a second passes between any two readings."""
+
+    def __init__(self) -> None:
+        self._seconds = 100.0
+
+    def now_utc(self) -> datetime:
+        return datetime(2026, 9, 24, tzinfo=UTC)
+
+    def monotonic_seconds(self) -> float:
+        self._seconds += 0.25
+        return self._seconds
+
+
+def local_generator(url: str, reasoning_effort: str | None = None) -> LocalServerGenerator:
+    return LocalServerGenerator(
+        LocalServerOptions(
+            base_url=url,
+            model="qwen3-8b",
+            temperature=0.0,
+            max_output_tokens=4000,
+            timeout_seconds=5.0,
+            reasoning_effort=reasoning_effort,
+        ),
+        SteppingClock(),
+    )
+
+
+def test_the_local_server_is_sent_the_prompt_at_the_protocols_settings(
+    completion_server: CompletionServer,
+) -> None:
+    result = local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    (request,) = completion_server.requests
+    body = request["body"]
+    assert request["path"] == "/v1/chat/completions"
+    assert isinstance(body, dict)
+    assert body["temperature"] == 0.0
+    assert body["max_tokens"] == 4000
+    assert body["messages"] == [
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "Question: which address?"},
+    ]
+    assert result.verdict.has_abstained is True
+    assert result.verdict.classification is VerdictClassification.BENIGN
+
+
+def test_the_token_counts_are_the_servers_own(completion_server: CompletionServer) -> None:
+    result = local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert (result.input_token_count, result.output_token_count) == (321, 45)
+    assert result.provider == "local-server"
+    assert result.model_version == "qwen3-8b reasoning_effort=server-default"
+    assert result.generation_latency_ms == pytest.approx(250.0)
+
+
+def test_a_server_that_reports_no_usage_is_refused_rather_than_estimated_for(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.completion = {
+        "choices": [{"message": {"role": "assistant", "content": REPLY}}]
+    }
+
+    with pytest.raises(GeneratorUnavailableError, match="never estimated"):
+        local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+
+def test_a_server_that_answers_with_an_error_is_named(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.status = 503
+
+    with pytest.raises(GeneratorUnavailableError, match="503"):
+        local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+
+@pytest.mark.parametrize(
+    ("raw_response", "failure"),
+    [
+        (b"", "RemoteDisconnected"),
+        (
+            b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n"
+            b'{"choices": [',
+            "IncompleteRead(13 bytes read, 187 more expected)",
+        ),
+        (b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n\xff\xfe", "UnicodeDecodeError"),
+    ],
+    ids=["closed before answering", "closed mid-body", "body not utf-8"],
+)
+def test_a_server_that_breaks_off_its_reply_is_named_as_unavailable(
+    completion_server: CompletionServer, raw_response: bytes, failure: str
+) -> None:
+    completion_server.raw_response = raw_response
+
+    with pytest.raises(GeneratorUnavailableError) as raised:
+        local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert str(raised.value).startswith(f"{completion_server.url}: no completion (")
+    assert failure in str(raised.value)
+
+
+def test_a_reply_cut_off_at_the_output_cap_is_refused_rather_than_read(
+    completion_server: CompletionServer,
+) -> None:
+    """The content here would read as a verdict: only the reason the server stopped refuses it."""
+    completion_server.completion = {
+        "choices": [
+            {"message": {"role": "assistant", "content": REPLY}, "finish_reason": "length"}
+        ],
+        "usage": {"prompt_tokens": 321, "completion_tokens": 4000},
+    }
+
+    with pytest.raises(
+        VerdictSchemaViolationError, match="PL-1: the server ended the reply for 'length'"
+    ):
+        local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+
+def test_a_server_that_does_not_say_why_it_stopped_is_still_read(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.completion = {
+        "choices": [{"message": {"role": "assistant", "content": REPLY}}],
+        "usage": {"prompt_tokens": 321, "completion_tokens": 45},
+    }
+
+    result = local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert result.verdict.has_abstained is True
+
+
+def test_a_reply_off_the_schema_from_the_server_is_refused(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.completion = {
+        "choices": [{"message": {"role": "assistant", "content": "It is malicious."}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+    }
+
+    with pytest.raises(VerdictSchemaViolationError, match="PL-1"):
+        local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+
+def manual_generator(directory: Path) -> ManualTranscriptGenerator:
+    return ManualTranscriptGenerator(
+        directory,
+        cases_per_batch=2,
+        model_version="hosted chat, 2026-09-24",
+        token_counter=FakeTokenCounter(),
+    )
+
+
+def test_a_case_with_no_reply_writes_its_prompt_and_says_where_the_reply_goes(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(AwaitingManualResponseError, match="batch-000.json"):
+        manual_generator(tmp_path).generate(make_query("PL-1"), PROMPT)
+
+    written = (tmp_path / "prompts" / "batch-000.md").read_text(encoding="utf-8")
+    assert f"## {case_id_of(make_query('PL-1'), PROMPT)}" in written
+    assert "Question: which address?" in written
+
+
+def test_cases_fill_a_batch_before_the_next_one_starts(tmp_path: Path) -> None:
+    generator = manual_generator(tmp_path)
+    for query_id in ("PL-1", "PL-2", "PL-3"):
+        with pytest.raises(AwaitingManualResponseError):
+            generator.generate(make_query(query_id), PROMPT)
+
+    assert "## PL-2" in (tmp_path / "prompts" / "batch-000.md").read_text(encoding="utf-8")
+    assert "## PL-3" in (tmp_path / "prompts" / "batch-001.md").read_text(encoding="utf-8")
+
+
+def test_a_pasted_reply_is_read_on_the_next_run_and_counted_in_tokens(tmp_path: Path) -> None:
+    with pytest.raises(AwaitingManualResponseError):
+        manual_generator(tmp_path).generate(make_query("PL-1"), PROMPT)
+    responses = tmp_path / "responses"
+    responses.mkdir()
+    case_id = case_id_of(make_query("PL-1"), PROMPT)
+    (responses / "batch-000.json").write_text(json.dumps({case_id: REPLY}), encoding="utf-8")
+
+    result = manual_generator(tmp_path).generate(make_query("PL-1"), PROMPT)
+
+    assert result.verdict.has_abstained is True
+    assert result.input_token_count == len(PROMPT.full_text.split())
+    assert result.output_token_count == len(REPLY.split())
+    assert result.generation_latency_ms == 0.0
+    assert result.model_version == "hosted chat, 2026-09-24"
+
+
+def test_a_pasted_reply_off_the_schema_fails_loudly(tmp_path: Path) -> None:
+    responses = tmp_path / "responses"
+    responses.mkdir()
+    case_id = case_id_of(make_query("PL-1"), PROMPT)
+    (responses / "batch-000.json").write_text(json.dumps({case_id: "malicious"}), encoding="utf-8")
+
+    with pytest.raises(VerdictSchemaViolationError, match="PL-1"):
+        manual_generator(tmp_path).generate(make_query("PL-1"), PROMPT)
+
+
+def test_one_query_put_to_two_arms_is_two_cases() -> None:
+    """Each arm hands over its own evidence, so one query id names two different prompts."""
+    other_prompt = Prompt(system_text="rules", user_text="Question: which address? [e9] other")
+
+    assert case_id_of(make_query("PL-1"), PROMPT) != case_id_of(make_query("PL-1"), other_prompt)
+    assert case_id_of(make_query("PL-1"), PROMPT).startswith("PL-1#")
+
+
+def test_a_reasoning_effort_is_sent_and_recorded_with_the_model(
+    completion_server: CompletionServer,
+) -> None:
+    """Thinking or not changes what is measured as much as the model does, so a run records it."""
+    result = local_generator(completion_server.url, "none").generate(make_query("PL-1"), PROMPT)
+
+    (request,) = completion_server.requests
+    assert isinstance(request["body"], dict)
+    assert request["body"]["reasoning_effort"] == "none"
+    assert result.model_version == "qwen3-8b reasoning_effort=none"
+
+
+def test_no_reasoning_effort_sends_none_and_leaves_the_servers_default(
+    completion_server: CompletionServer,
+) -> None:
+    local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    (request,) = completion_server.requests
+    assert isinstance(request["body"], dict)
+    assert "reasoning_effort" not in request["body"]

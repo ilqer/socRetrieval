@@ -12,7 +12,8 @@ import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from math import comb
+from math import comb, sqrt
+from statistics import NormalDist, stdev
 
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.protocol import ProtocolConstants
@@ -28,6 +29,12 @@ _PROCEDURES_THIS_MODULE_IMPLEMENTS: Mapping[str, str] = {
 below actually is. The protocol may freeze a different test tomorrow; what it must never do is
 freeze one and be scored by another."""
 
+_ROUNDING_BETWEEN_EQUAL_DIFFERENCES = 1e-12
+"""How far apart two per-cluster differences may sit and still be the same number. Not a protocol
+value but a property of floating point: every metric here is a fraction in [0, 1], so a difference
+equal on paper lands within about 2e-16 of its twin, and no two seeds differ by a real amount
+anywhere near 1e-12 on any metric this project records."""
+
 
 @dataclass(frozen=True, slots=True)
 class SignificanceSettings:
@@ -40,10 +47,15 @@ class SignificanceSettings:
     alpha: float
     bootstrap_resamples: int
     bootstrap_seed: int
+    minimum_detectable_difference_power: float
 
     def __post_init__(self) -> None:
         if not 0.0 < self.alpha < 1.0:
             raise InvalidConfigurationError(f"alpha {self.alpha} is outside (0, 1)")
+        if not 0.0 < self.minimum_detectable_difference_power < 1.0:
+            raise InvalidConfigurationError(
+                f"power {self.minimum_detectable_difference_power} is outside (0, 1)"
+            )
         if self.bootstrap_resamples < 1:
             raise InvalidConfigurationError("a bootstrap draws at least one resample")
 
@@ -64,6 +76,9 @@ class SignificanceSettings:
             alpha=protocol.require_decimal("significance.alpha"),
             bootstrap_resamples=protocol.require_integer("significance.bootstrap_resamples"),
             bootstrap_seed=protocol.require_integer("significance.bootstrap_seed"),
+            minimum_detectable_difference_power=protocol.require_decimal(
+                "significance.minimum_detectable_difference_power"
+            ),
         )
 
 
@@ -176,14 +191,43 @@ class CellMeasurements:
 
     def value_by_cluster_id(self, arm_id: str) -> Mapping[str, float]:
         """One value per seed cluster: a seed and its paraphrases count once, as their mean."""
-        values_by_cluster: dict[str, list[float]] = {}
-        for query_id, value in self.measurements_of(arm_id).value_by_query_id.items():
-            cluster_id = self.cluster_id_by_query_id[query_id]
-            values_by_cluster.setdefault(cluster_id, []).append(value)
-        return {
-            cluster_id: sum(values) / len(values)
-            for cluster_id, values in sorted(values_by_cluster.items())
-        }
+        return _value_by_cluster_id(
+            self.measurements_of(arm_id).value_by_query_id, self.cluster_id_by_query_id
+        )
+
+
+def mean_over_seed_clusters(
+    value_by_query_id: Mapping[str, float], cluster_id_by_query_id: Mapping[str, str]
+) -> float:
+    """An arm's mean as the paired tests weigh it: each seed once, as the mean of its paraphrases.
+
+    A paired test's mean difference is exactly one arm's mean over seed clusters minus the
+    other's, so this is the mean a table prints beside that difference. The mean over queries
+    counts a seed once per paraphrase, and where clusters differ in size the two can rank arms
+    differently.
+    """
+    if not value_by_query_id:
+        raise InvalidConfigurationError(
+            "a mean over seed clusters needs queries, and got no queries"
+        )
+    unclustered = sorted(set(value_by_query_id) - set(cluster_id_by_query_id))
+    if unclustered:
+        raise InvalidConfigurationError(
+            f"no seed cluster for {unclustered}, so their seeds cannot be counted once each"
+        )
+    return mean(_value_by_cluster_id(value_by_query_id, cluster_id_by_query_id).values())
+
+
+def _value_by_cluster_id(
+    value_by_query_id: Mapping[str, float], cluster_id_by_query_id: Mapping[str, str]
+) -> Mapping[str, float]:
+    values_by_cluster: dict[str, list[float]] = {}
+    for query_id, value in value_by_query_id.items():
+        values_by_cluster.setdefault(cluster_id_by_query_id[query_id], []).append(value)
+    return {
+        cluster_id: sum(values) / len(values)
+        for cluster_id, values in sorted(values_by_cluster.items())
+    }
 
 
 def exact_mcnemar_p_value(cell: CellMeasurements, arm_id: str, against_arm_id: str) -> float:
@@ -305,6 +349,40 @@ def _bootstrap_p_value(resampled_means: Sequence[float], resample_count: int) ->
     at_or_below = sum(1 for difference in resampled_means if difference <= 0.0)
     at_or_above = sum(1 for difference in resampled_means if difference >= 0.0)
     return min(1.0, 2 * (min(at_or_below, at_or_above) + 1) / (resample_count + 1))
+
+
+def minimum_detectable_difference(
+    cell: CellMeasurements, arm_id: str, against_arm_id: str, settings: SignificanceSettings
+) -> float | None:
+    """The smallest true difference between two arms that this cell's seeds would detect, or None
+    when the cell measured no spread to estimate it from.
+
+    Protocol 4.4: (z at 1 - alpha/2 plus z at the power) times the standard deviation of the
+    per-cluster paired differences, over the square root of the cluster count. For a binary metric
+    that deviation is sqrt(q - d**2), with q the discordant share and d the mean difference, which
+    is 4.4's sqrt(q/n) rule when the arms differ little. It reads the spread this cell measured
+    rather than a planning guess, so it says what this cell could have told apart.
+
+    **Identical differences on every seed give None, never 0.** Their sample deviation is 0, and
+    an MDD of 0 would claim the cell resolves any difference at all, when it has shown only that
+    these seeds did not vary. Flooring the deviation instead was rejected: a continuous metric
+    has no smallest non-zero spread to floor it at, so any floor would be a number this cell did
+    not measure. Differences within `_ROUNDING_BETWEEN_EQUAL_DIFFERENCES` of each other count as
+    identical, or two arms differing by 0.1 on every seed would report a deviation of 6e-17.
+    """
+    differences = tuple(_difference_by_cluster_id(cell, arm_id, against_arm_id).values())
+    if len(differences) < 2:
+        raise InvalidConfigurationError(
+            f"{cell.metric_name}: a spread needs two seed clusters, and {cell.cell_id} holds "
+            f"{len(differences)}"
+        )
+    if max(differences) - min(differences) <= _ROUNDING_BETWEEN_EQUAL_DIFFERENCES:
+        return None
+    z_score_at = NormalDist().inv_cdf
+    z_sum = z_score_at(1.0 - settings.alpha / 2.0) + z_score_at(
+        settings.minimum_detectable_difference_power
+    )
+    return z_sum * stdev(differences) / sqrt(len(differences))
 
 
 def holm_bonferroni_significance[Comparison](

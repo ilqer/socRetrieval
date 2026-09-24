@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from bakeoff.application.ports import CorpusLoader, EventStore, TemplateMiner
 from bakeoff.application.rule_violation import RuleViolation
-from bakeoff.application.template_annotation import annotate_with_templates
+from bakeoff.application.template_annotation import assign_templates, learn_templates
 from bakeoff.domain.bedrock import BedrockRequirement, pin_bedrock_units
 from bakeoff.domain.errors import (
     CorpusNotAvailableError,
@@ -37,6 +37,7 @@ class CorpusBuildOptions:
     subsample_seed: int
     session_key_names: tuple[str, ...]
     inactivity_split_minutes: int
+    maximum_unit_events: int
     manifest_hash: str
     pinned_unit_ids: tuple[str, ...] = ()
     bedrock: tuple[BedrockRequirement, ...] = ()
@@ -57,6 +58,7 @@ class CorpusBuildOptions:
             inactivity_split_minutes=protocol.require_integer(
                 "chunking.session_inactivity_split_minutes"
             ),
+            maximum_unit_events=protocol.require_integer("corpus.maximum_events_per_sampling_unit"),
             manifest_hash=manifest_hash,
         )
 
@@ -83,11 +85,20 @@ def build_corpus_rungs(
     Templates are mined over the whole corpus before it is cut, so a template identifier means the
     same thing at every rung. Mining after the cut would let each rung learn its own templates and
     make the with-and-without-Drain ablation differ between scales for reasons unrelated to it.
+
+    The corpus is read twice and never held whole. The first read trains the miner and keeps each
+    event without its text, which is all the draw needs; the second assigns the settled templates
+    and keeps only the drawn events. A real corpus runs to millions of events, and its text is
+    most of their weight.
     """
-    events_with_templates = annotate_with_templates(loader.load(data_root), miner)
+    sampling_view = learn_templates(loader.load(data_root), miner)
     units = build_sampling_units(
-        events_with_templates, options.session_key_names, options.inactivity_split_minutes
+        sampling_view,
+        options.session_key_names,
+        options.inactivity_split_minutes,
+        maximum_unit_events=options.maximum_unit_events,
     )
+    del sampling_view
     selections = subsample_preserving_anomaly_ratio(
         units,
         options.rung_sizes,
@@ -95,7 +106,11 @@ def build_corpus_rungs(
         options.pinned_unit_ids,
         pinned_from_rung=pin_bedrock_units(units, options.bedrock),
     )
-    events_by_id = {event.event_id: event for event in events_with_templates}
+    drawn = {event_id for selection in selections for event_id in selection.event_ids}
+    events_by_id = {
+        event.event_id: event
+        for event in assign_templates(loader.load(data_root), miner, keep=drawn)
+    }
     rungs_to_write = [
         (
             CorpusSlice(
@@ -139,9 +154,15 @@ def verify_corpus_rungs(
     cut from, so the source is loaded again rather than trusting the stored rungs to describe
     themselves.
     """
-    source_events = tuple(loader.load(data_root))
+    # Only the draw is audited, so the source is kept without its text, as the build keeps it.
+    source_events = tuple(
+        replace(event, message="", raw_line="") for event in loader.load(data_root)
+    )
     units = build_sampling_units(
-        source_events, options.session_key_names, options.inactivity_split_minutes
+        source_events,
+        options.session_key_names,
+        options.inactivity_split_minutes,
+        maximum_unit_events=options.maximum_unit_events,
     )
     largest_attack_unit = max((len(unit.event_ids) for unit in units if unit.is_attack), default=0)
     attack_events = sum(len(unit.event_ids) for unit in units if unit.is_attack)

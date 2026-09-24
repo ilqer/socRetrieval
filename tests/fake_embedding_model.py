@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
+from bakeoff.application.ports import DocumentEmbeddings
 from bakeoff.domain.protocol import ProtocolValue
 
 type FloatVector = NDArray[np.float32]
@@ -23,6 +24,8 @@ type FloatMatrix = NDArray[np.float32]
 
 MODEL_ID = "fake-hashing-embedder"
 DIMENSIONS = 32
+WINDOW_WORDS = 64
+SECONDS_PER_DOCUMENT = 0.5
 
 
 class FakeEmbeddingModel:
@@ -37,8 +40,30 @@ class FakeEmbeddingModel:
     def dimensions(self) -> int:
         return DIMENSIONS
 
-    def embed_documents(self, texts: Sequence[str]) -> FloatMatrix:
-        return np.array([_embed(text) for text in texts], dtype=np.float32)
+    def embed_documents(self, texts: Sequence[str]) -> DocumentEmbeddings:
+        """Reads only the first `WINDOW_WORDS` of a text, as a real model reads only its window,
+        and charges `SECONDS_PER_DOCUMENT` for each, so a test can see the cost reach the table."""
+        vectors = np.array(
+            [_embed(" ".join(text.split()[:WINDOW_WORDS])) for text in texts], dtype=np.float32
+        ).reshape(len(texts), DIMENSIONS)
+        return DocumentEmbeddings(
+            vectors=vectors, embedding_seconds=SECONDS_PER_DOCUMENT * len(texts)
+        )
+
+    def pieces_within_window(self, texts: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+        cut: list[tuple[str, ...]] = []
+        for text in texts:
+            words = text.split()
+            if len(words) <= WINDOW_WORDS:
+                cut.append((text,))
+                continue
+            cut.append(
+                tuple(
+                    " ".join(words[start : start + WINDOW_WORDS])
+                    for start in range(0, len(words), WINDOW_WORDS)
+                )
+            )
+        return tuple(cut)
 
     def embed_query(self, text: str, instruction_prefix: str | None) -> FloatVector:
         """The prefix is embedded with the query, as a real instruction-tuned model reads it."""

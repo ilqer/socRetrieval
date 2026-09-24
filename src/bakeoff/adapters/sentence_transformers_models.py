@@ -9,11 +9,12 @@ for a model never imports one.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 from numpy.typing import NDArray
 
+from bakeoff.application.ports import Clock, DocumentEmbeddings
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.retrieval import IndexedDocument, ScoredDocument
 
@@ -25,13 +26,29 @@ MISSING_EXTRA = (
     "`--all-groups` installs dependency groups and never an optional extra"
 )
 
+ENCODE_BATCH_PADDED_TOKENS: Final = 32_768
+"""How many padded tokens one encode batch may hold. Batching changes memory, never the vectors.
+
+The library's default is 32 documents per batch whatever their length. On the 16 GB card that
+asked for ~28 GiB on the 1k rung's session windows and died; four 8k-token documents peak at
+5.3 GiB and one 32k-token document at 5.2 GiB, so this budget leaves room on the card."""
+
+PIECE_MARGIN_TOKENS: Final = 8
+"""Headroom under the window when cutting pieces. A piece is cut as token ids and decoded back to
+text, and re-tokenising the decoded text can come out a few tokens longer than the cut."""
+
 
 class SentenceTransformerEmbeddingModel:
-    """Fills `EmbeddingModel` (protocol `dense.embedding_model`, `dense.vector_dimensions`)."""
+    """Fills `EmbeddingModel` (protocol `dense.embedding_model`, `dense.vector_dimensions`).
 
-    def __init__(self, model_id: str, dimensions: int) -> None:
+    A text longer than the model's `max_seq_length` is truncated by the library, silently; an arm
+    that wants the rest cuts it first with `pieces_within_window` (`dense.long_document_handling`).
+    """
+
+    def __init__(self, model_id: str, dimensions: int, clock: Clock) -> None:
         self._model_id = model_id
         self._dimensions = dimensions
+        self._clock = clock
         self._model: Any | None = None
 
     @property
@@ -42,9 +59,51 @@ class SentenceTransformerEmbeddingModel:
     def dimensions(self) -> int:
         return self._dimensions
 
-    def embed_documents(self, texts: Sequence[str]) -> FloatMatrix:
-        encoded = self._loaded().encode(list(texts), convert_to_numpy=True)
-        return self._checked(np.asarray(encoded, dtype=np.float32))
+    def embed_documents(self, texts: Sequence[str]) -> DocumentEmbeddings:
+        """Timed from after the weights load: loading is paid once per process, not per index."""
+        vectors = np.zeros((len(texts), self._dimensions), dtype=np.float32)
+        if not texts:
+            return DocumentEmbeddings(vectors=vectors, embedding_seconds=0.0)
+        model = self._loaded()
+        started_seconds = self._clock.monotonic_seconds()
+        token_counts = [
+            len(ids)
+            for ids in model.tokenizer(
+                list(texts), truncation=True, max_length=model.max_seq_length
+            )["input_ids"]
+        ]
+        for positions in batches_within_token_budget(token_counts, ENCODE_BATCH_PADDED_TOKENS):
+            encoded = model.encode(
+                [texts[position] for position in positions],
+                batch_size=len(positions),
+                convert_to_numpy=True,
+            )
+            vectors[positions] = self._checked(np.asarray(encoded, dtype=np.float32))
+        return DocumentEmbeddings(
+            vectors=vectors, embedding_seconds=self._clock.monotonic_seconds() - started_seconds
+        )
+
+    def pieces_within_window(self, texts: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+        if not texts:
+            return ()
+        model = self._loaded()
+        tokenizer = model.tokenizer
+        special_token_count = len(tokenizer("")["input_ids"])
+        window = model.max_seq_length - special_token_count - PIECE_MARGIN_TOKENS
+        pieces: list[tuple[str, ...]] = []
+        for text, ids in zip(
+            texts, tokenizer(list(texts), add_special_tokens=False)["input_ids"], strict=True
+        ):
+            if len(ids) <= window:
+                pieces.append((text,))
+                continue
+            pieces.append(
+                tuple(
+                    tokenizer.decode(ids[start : start + window])
+                    for start in range(0, len(ids), window)
+                )
+            )
+        return tuple(pieces)
 
     def embed_query(self, text: str, instruction_prefix: str | None) -> FloatVector:
         asked = text if instruction_prefix is None else f"{instruction_prefix}{text}"
@@ -94,6 +153,22 @@ class CrossEncoderReranker:
         if self._model is None:
             self._model = _cross_encoder(self._model_id)
         return self._model
+
+
+def batches_within_token_budget(token_counts: Sequence[int], budget: int) -> list[list[int]]:
+    """Document positions grouped longest first, each batch's padded size within the budget.
+
+    A batch pads every member to its longest, so its size is its count times its first member's
+    length. A document longer than the whole budget goes alone: it has to be embedded somehow.
+    """
+    batches: list[list[int]] = []
+    longest_first = sorted(range(len(token_counts)), key=lambda at: (-token_counts[at], at))
+    for position in longest_first:
+        if batches and (len(batches[-1]) + 1) * token_counts[batches[-1][0]] <= budget:
+            batches[-1].append(position)
+        else:
+            batches.append([position])
+    return batches
 
 
 def _sentence_transformer(model_id: str) -> Any:

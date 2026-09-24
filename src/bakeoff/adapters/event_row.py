@@ -4,6 +4,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 
+import pyarrow as pa
+
 from bakeoff.domain.events import EventEntities, EventLabels, EventTemplate, NormalizedEvent
 
 
@@ -37,6 +39,17 @@ class EventRow:
 
 
 EVENT_COLUMNS: tuple[str, ...] = tuple(field.name for field in fields(EventRow))
+LABEL_COLUMNS: tuple[str, ...] = ("label_run_id", "label_step_label")
+"""The answer key. Stored so gold can be computed; never shown to an arm."""
+
+
+def arrow_type_of(column: str) -> pa.DataType:
+    """Everything is text except the instant and the masked-out template parameters."""
+    if column == "timestamp_utc":
+        return pa.timestamp("us")
+    if column == "template_parameters":
+        return pa.list_(pa.string())
+    return pa.string()
 
 
 def to_event_row(event: NormalizedEvent) -> EventRow:

@@ -10,16 +10,22 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from types import MappingProxyType
 
 import pytest
 
 from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
 from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
+from bakeoff.adapters.in_memory_sweep_progress import InMemorySweepProgress
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, register_arm
 from bakeoff.application.retrieval_sweep import RetrievalSweep, SweepDependencies
-from bakeoff.domain.errors import InvalidConfigurationError, SelectionSplitViolationError
+from bakeoff.domain.errors import (
+    EmptyGoldSetError,
+    InvalidConfigurationError,
+    SelectionSplitViolationError,
+)
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery, QueryClass
@@ -32,7 +38,7 @@ from event_builders import make_event
 from fake_embedding_model import FakeEmbeddingModel
 from fake_reranker import FakeReranker
 from fake_token_counter import FakeTokenCounter
-from query_builders import make_query
+from query_builders import equals_predicate, make_query
 
 CORPUS_ID = "fixture"
 RUNG_SIZE = 12
@@ -58,6 +64,7 @@ class RotatingArm:
         self._store = dependencies.event_store
         offset = options.get("offset", 0)
         self._offset = offset if isinstance(offset, int) else 0
+        self._fails_while_indexing = options.get("fails_while_indexing") is True
         self._events: tuple[NormalizedEvent, ...] = ()
         self.queries_seen: list[str] = []
 
@@ -66,6 +73,8 @@ class RotatingArm:
         return ARM_ID
 
     def index(self, corpus_slice: CorpusSlice) -> IndexStatistics:
+        if self._fails_while_indexing:
+            raise RuntimeError("the arm fell over while indexing")
         self._events = tuple(self._store.read(corpus_slice))
         return IndexStatistics(document_count=len(self._events), build_seconds=0.0, size_bytes=1)
 
@@ -146,7 +155,10 @@ def split_of(*tuning_query_ids: str) -> QuerySplit:
 
 
 def dependencies_of(
-    composition: Composition, split: QuerySplit, sink: InMemoryResultSink
+    composition: Composition,
+    split: QuerySplit,
+    sink: InMemoryResultSink,
+    progress: InMemorySweepProgress | None = None,
 ) -> SweepDependencies:
     corpus_slice = CorpusSlice(
         corpus_id=CORPUS_ID,
@@ -173,6 +185,7 @@ def dependencies_of(
         ),
         scorer=RankedListScorer(),
         sink=sink,
+        progress=InMemorySweepProgress() if progress is None else progress,
         split=split,
         queries=queries_of(),
         slice_by_rung_size={RUNG_SIZE: corpus_slice},
@@ -181,16 +194,15 @@ def dependencies_of(
 
 
 def plan_of(*offsets: int) -> SweepPlan:
+    return plan_trying(*({"offset": offset} for offset in offsets))
+
+
+def plan_trying(*options: Mapping[str, ProtocolValue]) -> SweepPlan:
     return SweepPlan(
         corpus_id=CORPUS_ID,
         rung_sizes=(RUNG_SIZE,),
         query_classes=(QueryClass.POINT_LOOKUP,),
-        arms=(
-            ArmSweep(
-                arm_id=ARM_ID,
-                options_to_try=tuple({"offset": offset} for offset in offsets),
-            ),
-        ),
+        arms=(ArmSweep(arm_id=ARM_ID, options_to_try=options),),
     )
 
 
@@ -238,6 +250,25 @@ def test_reporting_touches_the_reporting_split_and_writes_one_row_for_the_cell(
 
 
 @pytest.mark.usefixtures("arms_built")
+def test_reporting_writes_what_each_reporting_query_scored_beside_the_mean(
+    composition: Composition,
+) -> None:
+    """The paired tests read these; tuning queries never reach them, as they never reach a mean."""
+    sink = InMemoryResultSink()
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), sink))
+    plan = plan_of(0, 2)
+
+    sweep.report(plan, sweep.select(plan))
+
+    outcome_rows = sink.query_outcome_rows_of(f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}")
+    assert {row["query_id"] for row in outcome_rows} == {"q3", "q4"}
+    assert {row["arm_id"] for row in outcome_rows} == {ARM_ID}
+    mean_row = sink.rows_of(f"{CORPUS_ID}__POINT_LOOKUP__{RUNG_SIZE}")[0]
+    reciprocal_ranks = [float(row["mrr"]) for row in outcome_rows]
+    assert sum(reciprocal_ranks) / len(reciprocal_ranks) == pytest.approx(float(mean_row["mrr"]))
+
+
+@pytest.mark.usefixtures("arms_built")
 def test_an_arm_the_selection_never_closed_is_refused_at_reporting_time(
     composition: Composition,
 ) -> None:
@@ -245,6 +276,22 @@ def test_an_arm_the_selection_never_closed_is_refused_at_reporting_time(
 
     with pytest.raises(SelectionSplitViolationError, match=ARM_ID):
         sweep.report(plan_of(0, 2), ClosedSelection(corpus_id=CORPUS_ID, chosen=()))
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_selection_naming_a_configuration_the_plan_never_offered_is_refused(
+    composition: Composition,
+) -> None:
+    """A closed selection can be read back from a file to report again; editing that file would
+    be choosing on the reporting split, so nothing outside the plan is ever measured on it."""
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink()))
+    chosen = sweep.select(plan_of(0, 2)).chosen[0]
+    edited = ClosedSelection(
+        corpus_id=CORPUS_ID, chosen=(replace(chosen, options=MappingProxyType({"offset": 1})),)
+    )
+
+    with pytest.raises(SelectionSplitViolationError, match="never offered"):
+        sweep.report(plan_of(0, 2), edited)
 
 
 @pytest.mark.usefixtures("arms_built")
@@ -293,6 +340,158 @@ def test_a_cell_whose_every_query_is_authored_above_its_rung_says_so(
 
     with pytest.raises(InvalidConfigurationError, match="minimum rung"):
         sweep.select(plan_of(0))
+
+
+def queries_with_no_gold_on_the_reporting_side() -> tuple[EvaluationQuery, ...]:
+    """q1 looks for alice, who is on e3. q3 and q4 look for mallory, who is on no event of the
+    rung, so their gold here is empty and the scorer would read both as null queries."""
+    nobody = equals_predicate("user_name", "mallory")
+    return (
+        make_query("q1", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE),
+        make_query("q3", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE, predicate=nobody),
+        make_query("q4", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE, predicate=nobody),
+    )
+
+
+def test_a_cell_with_no_answerable_query_on_the_split_read_is_refused_before_measuring(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    # Every recall-shaped mean of such a cell is a mean of nothing: the table would carry a row
+    # of zeros beside an empty per-query table that no paired test can read, and DuckDB refuses
+    # to write the empty table only at commit, after every other cell has been measured.
+    sink = InMemoryResultSink()
+    split = QuerySplit(
+        seed=1,
+        tuning_share=0.5,
+        roles={"q1": SplitRole.TUNING, "q3": SplitRole.REPORTING, "q4": SplitRole.REPORTING},
+    )
+    sweep = RetrievalSweep(
+        replace(
+            dependencies_of(composition, split, sink),
+            queries=queries_with_no_gold_on_the_reporting_side(),
+        )
+    )
+    plan = plan_of(0, 2)
+    selection = sweep.select(plan)
+
+    with pytest.raises(EmptyGoldSetError, match=r"fixture/POINT_LOOKUP/12.*\['q3', 'q4'\]"):
+        sweep.report(plan, selection)
+
+    assert not {"q3", "q4"} & arms_built.queries_asked_for
+    assert sink.table_names == ()
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_tuning_side_with_no_answerable_query_is_refused_too(composition: Composition) -> None:
+    """Selecting on nothing but null queries would choose on a score of zero for everyone."""
+    split = QuerySplit(
+        seed=1,
+        tuning_share=0.5,
+        roles={"q1": SplitRole.REPORTING, "q3": SplitRole.TUNING, "q4": SplitRole.TUNING},
+    )
+    sweep = RetrievalSweep(
+        replace(
+            dependencies_of(composition, split, InMemoryResultSink()),
+            queries=queries_with_no_gold_on_the_reporting_side(),
+        )
+    )
+
+    with pytest.raises(EmptyGoldSetError, match="tuning"):
+        sweep.select(plan_of(0))
+
+
+def test_a_cell_that_cannot_be_measured_is_refused_before_any_other_cell_is_measured(
+    composition: Composition, arms_built: ArmsTheSweepBuilt
+) -> None:
+    # The plan's first cell (a point lookup for alice, on e3) can be measured; its second (a chain
+    # whose seed run labels no event of this rung) cannot. Every cell is built before any is
+    # measured, so a sweep hours long does not reach its last cell to find it has nothing to read.
+    split = QuerySplit(
+        seed=1, tuning_share=1.0, roles={"q1": SplitRole.TUNING, "c1": SplitRole.TUNING}
+    )
+    queries = (
+        make_query("q1", corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE),
+        make_query("c1", QueryClass.CHAIN, corpus_id=CORPUS_ID, minimum_rung=RUNG_SIZE),
+    )
+    sweep = RetrievalSweep(
+        replace(dependencies_of(composition, split, InMemoryResultSink()), queries=queries)
+    )
+    plan = SweepPlan(
+        corpus_id=CORPUS_ID,
+        rung_sizes=(RUNG_SIZE,),
+        query_classes=(QueryClass.POINT_LOOKUP, QueryClass.CHAIN),
+        arms=(ArmSweep(arm_id=ARM_ID, options_to_try=({"offset": 0},)),),
+    )
+
+    with pytest.raises(EmptyGoldSetError, match="CHAIN"):
+        sweep.select(plan)
+
+    assert arms_built.in_order == []
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_every_configuration_tried_reaches_the_progress_trail_in_the_order_it_was_measured(
+    composition: Composition,
+) -> None:
+    progress = InMemorySweepProgress()
+    sweep = RetrievalSweep(
+        dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink(), progress)
+    )
+
+    sweep.select(plan_of(0, 2))
+
+    assert [measured.run_configuration.arm_options for measured in progress.measured] == [
+        {"offset": 0},
+        {"offset": 2},
+    ]
+    assert [
+        (measured.measured_count, measured.planned_count) for measured in progress.measured
+    ] == [
+        (1, 2),
+        (2, 2),
+    ]
+    assert {measured.split_role for measured in progress.measured} == {SplitRole.TUNING}
+    assert progress.measured[1].selection_metric == "mrr"
+    assert all(measured.measurement_seconds >= 0 for measured in progress.measured)
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_reporting_adds_one_measurement_per_arm_per_cell_on_the_reporting_split(
+    composition: Composition,
+) -> None:
+    progress = InMemorySweepProgress()
+    sweep = RetrievalSweep(
+        dependencies_of(composition, split_of("q1", "q2"), InMemoryResultSink(), progress)
+    )
+    plan = plan_of(0, 2)
+
+    sweep.report(plan, sweep.select(plan))
+
+    reported = [
+        measured for measured in progress.measured if measured.split_role is SplitRole.REPORTING
+    ]
+    assert [(measured.measured_count, measured.planned_count) for measured in reported] == [(1, 1)]
+    assert reported[0].run_configuration.arm_options == {"offset": 2}
+
+
+@pytest.mark.usefixtures("arms_built")
+def test_a_sweep_that_dies_midway_has_already_handed_over_everything_it_measured(
+    composition: Composition,
+) -> None:
+    # The results table stays all-or-nothing; the trail is what survives the crash.
+    progress = InMemorySweepProgress()
+    sink = InMemoryResultSink()
+    sweep = RetrievalSweep(dependencies_of(composition, split_of("q1", "q2"), sink, progress))
+    plan = plan_trying({"offset": 2}, {"offset": 0, "fails_while_indexing": True})
+
+    with pytest.raises(RuntimeError, match="indexing"):
+        sweep.select(plan)
+
+    assert [measured.run_configuration.arm_options for measured in progress.measured] == [
+        {"offset": 2}
+    ]
+    assert progress.measured[0].planned_count == 2
+    assert sink.table_names == ()
 
 
 @pytest.mark.usefixtures("arms_built")

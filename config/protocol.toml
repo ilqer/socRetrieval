@@ -59,6 +59,11 @@ value = 1
 status = "frozen"
 source = "§4.2 design tension · keep >=1 event per labelled step of one run in the 1k bedrock, down-sample high-volume steps (scans) inside the budget, record per-step retention in the manifest"
 
+[corpus.maximum_events_per_sampling_unit]
+value = 25
+status = "frozen"
+source = "§4.2 design tension · down-sample high-volume steps inside the budget. A step or session longer than this is drawn as consecutive pieces of this many events; AIT-LDS holds single steps of 400k+ events and resolver sessions that never pause, and a whole one fits no rung. Equal to chunking.fixed_window_lines, so a piece is never longer than one fixed window [our inference]"
+
 [corpus.subsample_seed]
 value = 20260918
 status = "frozen"
@@ -147,6 +152,12 @@ value = { POINT_LOOKUP = false, PRECEDENT = true, CHAIN = false }
 sweep = [true, false]
 status = "benchmark_variable"
 source = "§3 r10 · sources conflict: -12.30% on technical prose, +14.72% on code [2604.17778]; logs sit between. Sweep on/off per class"
+
+[dense.long_document_handling]
+value = "truncate"
+sweep = ["truncate", "split_max"]
+status = "benchmark_variable"
+source = "Added 2026-09-24 [our inference] · entity session windows have no size cap: at 100k up to 1.07M Qwen3 tokens and 4-8 documents over the model's 32,768-token window, 3 at 10k, none at 1k. truncate lets the model read only its window (what the library does silently); split_max cuts window-sized pieces and scores a document as its best piece, after MaxP (Dai and Callan, SIGIR 2019). No log-retrieval source measures either, so A2 sweeps both"
 
 [dense.query_rewriting]
 value = "off"
@@ -285,6 +296,11 @@ value = 100
 status = "frozen"
 source = "§4.1 · every arm except A0, A5 and A6 emits a top-100 ranked list of event ids"
 
+[evidence.arms_without_ranked_list]
+value = ["a0_long_context", "a5_text_to_query", "a6_agent_bm25"]
+status = "frozen"
+source = "§4.1 · A0, A5 and A6 have no ranked list and are scored in mode E only; each tries one configuration, so mode E needs no selection for them. Named here so that no other arm can skip its selection by being planned with one option (added 2026-09-24)"
+
 # ---------------------------------------------------------------------------------------------
 # Template mining (Drain3) — shared preprocessing, and an ablation in its own right
 # ---------------------------------------------------------------------------------------------
@@ -390,6 +406,11 @@ value = 4000
 status = "frozen"
 source = "§3 r33 · 2000 caused truncated answers on SOC logs [2603.18196] — the only log datapoint"
 
+[generator.mode_e_case_sample_seed]
+value = 20260924
+status = "frozen"
+source = "Project decision 2026-09-24 · mode E runs on a stratified subset of each cell's reporting split (ARCHITECTURE 6.2), and the draw is seeded and written down (ARCHITECTURE 10). Drawn per cell from this seed and the cell's name, so one cell's draw does not move when another's does"
+
 [generator.abstention_threshold]
 value = "calibrate_on_null_queries_in_mode_r"
 status = "no_evidence"
@@ -405,9 +426,9 @@ status = "frozen"
 source = "§3 r34 · P3 condition. Log the token count; fall back to a template table otherwise. 8B degrades by 85k [2412.15605]; closed models hold to 128k [2509.21865]; long context wins at ~248k [2606.20898]"
 
 [arms.a5_text_to_query]
-value = { schema_tool_sample_rows = 3, value_probe = "SELECT DISTINCT col ... ILIKE '%term%'", execution_returns = "count_plus_first_3_rows", log_every_query = true }
+value = { schema_tool_sample_rows = 3, value_probe = "SELECT DISTINCT col ... ILIKE '%term%'", execution_returns = "count_plus_first_3_rows", log_every_query = true, call_budget = 80, value_probe_limit = 20, query_timeout_seconds = 60, query_memory_limit = "4GB", result_row_limit = 100000 }
 status = "frozen"
-source = "§3 r37 · the only agentic text-to-SQL evidence: 1.51 SQL calls per query at 91.4% [2510.25997]"
+source = "§3 r37 · the only agentic text-to-SQL evidence: 1.51 SQL calls per query at 91.4% [2510.25997]. call_budget and value_probe_limit added 2026-09-24 [our inference]: the budget is A6's, so neither agent has more calls than the other, and a probe shows at most 20 distinct values. query_timeout_seconds, query_memory_limit and result_row_limit added 2026-09-24 [our inference]: a guard, not a knob; the agent's SQL is stopped at a minute, at 4 GB, and at one 100k rung's worth of rows, so a cross join cannot take the box down"
 
 [arms.a6_agent]
 value = { forced_first_call = "bm25_search(raw_question)", results_per_call = 5, call_budget = 80, tool_output_delivery = "inline_in_context" }
@@ -604,6 +625,11 @@ source = "§4.6"
 value = 2.0
 status = "frozen"
 source = "§4.6 · a difference smaller than twice the measured run-to-run SD is reported as a tie"
+
+[significance.minimum_detectable_difference_power]
+value = 0.80
+status = "frozen"
+source = "§4.4 power rule [our inference] · MDD ≈ 2.8·√(q/n) at α = 0.05 two-sided and 80% power, 2.8 being z(0.975) + z(0.80). A cell whose class the corpus cannot supply reports 'underpowered: minimum detectable difference = X' rather than padding its seeds"
 
 [significance.win_rule]
 value = "confidence_interval_excludes_zero_against_every_other_arm"

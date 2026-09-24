@@ -9,6 +9,7 @@ real implementation; see ARCHITECTURE.md section 6.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -16,18 +17,26 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from bakeoff.domain.agents import AgentTranscript, ToolCall
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent, TemplateAssignment
-from bakeoff.domain.metrics import RetrievalMetrics, ScoringRequest, VerdictMetrics
+from bakeoff.domain.metrics import (
+    CaseOutcome,
+    QueryOutcome,
+    RetrievalMetrics,
+    ScoringRequest,
+    VerdictMetrics,
+)
+from bakeoff.domain.prompts import AnswerVocabulary, Prompt
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.retrieval import (
     IndexedDocument,
     IndexStatistics,
     RetrievalResult,
-    RetrievedEvidence,
     ScoredDocument,
 )
 from bakeoff.domain.run_configuration import RunConfiguration
-from bakeoff.domain.verdict_scoring import AnsweredCase
+from bakeoff.domain.sweep_plan import MeasuredConfiguration
+from bakeoff.domain.verdict_scoring import AnsweredCase, GeneratedCase
 from bakeoff.domain.verdicts import GenerationResult, TokenPrices
 
 type FloatVector = NDArray[np.float32]
@@ -49,6 +58,10 @@ class CorpusLoader(Protocol):
     def corpus_id(self) -> str: ...
 
     def load(self, data_root: Path) -> Iterator[NormalizedEvent]: ...
+
+    def answer_vocabulary(self, data_root: Path) -> AnswerVocabulary:
+        """The corpus's own names for its runs and steps, which the mode-E prompt lists."""
+        ...
 
 
 class TemplateMiner(Protocol):
@@ -86,6 +99,19 @@ class VectorIndex(Protocol):
     def search(self, query_vector: FloatVector, depth: int) -> tuple[ScoredDocument, ...]: ...
 
 
+@dataclass(frozen=True, slots=True)
+class DocumentEmbeddings:
+    """One vector per document, and what embedding them from nothing costs on this box.
+
+    The cost is charged even when the vectors were remembered from an earlier configuration:
+    `index_build_seconds` reports what building the index costs, not how lucky one configuration
+    was to follow another that embedded the same texts.
+    """
+
+    vectors: FloatMatrix
+    embedding_seconds: float
+
+
 class EmbeddingModel(Protocol):
     """Swapped across devices and for a deterministic fake in tests."""
 
@@ -95,9 +121,17 @@ class EmbeddingModel(Protocol):
     @property
     def dimensions(self) -> int: ...
 
-    def embed_documents(self, texts: Sequence[str]) -> FloatMatrix: ...
+    def embed_documents(self, texts: Sequence[str]) -> DocumentEmbeddings: ...
 
     def embed_query(self, text: str, instruction_prefix: str | None) -> FloatVector: ...
+
+    def pieces_within_window(self, texts: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+        """Each text cut into consecutive pieces that each fit the model's input window.
+
+        A text that already fits comes back whole, as a single piece. Only the model's own
+        tokeniser knows where its window ends, so the cut is the model's to make.
+        """
+        ...
 
 
 class Reranker(Protocol):
@@ -136,6 +170,16 @@ class TokenCounter(Protocol):
     def count(self, text: str) -> int: ...
 
 
+class AgentModel(Protocol):
+    """The model inside A5 and A6: shown the question, the tools and every call so far, it names
+    the next call. A local server on the box, a scripted fake in the suite (ARCHITECTURE 6.3)."""
+
+    @property
+    def model_id(self) -> str: ...
+
+    def next_call(self, transcript: AgentTranscript) -> ToolCall: ...
+
+
 class Retriever(Protocol):
     """The benchmark itself: seven arms and the controls that produce a ranked list."""
 
@@ -148,7 +192,12 @@ class Retriever(Protocol):
 
 
 class Generator(Protocol):
-    """A local server, a manual transcript path, and a deterministic fake."""
+    """A local server, a manual transcript path, and a deterministic fake.
+
+    Handed the finished prompt rather than the evidence: the prompt is built once, by the mode-E
+    runner (`domain/prompts.py`), so every generator reads the identical text and none of them
+    renders, orders or cuts evidence in a way of its own.
+    """
 
     @property
     def provider(self) -> str: ...
@@ -156,9 +205,7 @@ class Generator(Protocol):
     @property
     def model_version(self) -> str: ...
 
-    def generate(
-        self, query: EvaluationQuery, evidence: Sequence[RetrievedEvidence]
-    ) -> GenerationResult: ...
+    def generate(self, query: EvaluationQuery, prompt: Prompt) -> GenerationResult: ...
 
 
 class Classifier(Protocol):
@@ -203,6 +250,10 @@ class RetrievalScorer(Protocol):
         self, results: Sequence[RetrievalResult], request: ScoringRequest
     ) -> RetrievalMetrics: ...
 
+    def score_each_query(
+        self, results: Sequence[RetrievalResult], request: ScoringRequest
+    ) -> tuple[QueryOutcome, ...]: ...
+
 
 class VerdictScorer(Protocol):
     """Mode E. Deterministic, because no model judges another model."""
@@ -226,4 +277,38 @@ class ResultSink(Protocol):
         self, run_configuration: RunConfiguration, metrics: VerdictMetrics
     ) -> None: ...
 
+    def record_query_outcomes(
+        self, run_configuration: RunConfiguration, outcomes: Sequence[QueryOutcome]
+    ) -> None:
+        """What each query scored, beside the means; the paired tests read these."""
+        ...
+
+    def record_case_outcomes(
+        self, run_configuration: RunConfiguration, outcomes: Sequence[CaseOutcome]
+    ) -> None:
+        """What each mode-E case scored, beside the verdict means: protocol 4.6 decides a verdict
+        cell by exact McNemar on each case's false-negative outcome, which a mean cannot give."""
+        ...
+
     def commit(self) -> None: ...
+
+
+class SweepProgress(Protocol):
+    """Each measurement the moment it exists. Durable in production, in-memory in tests.
+
+    Not the results table, which commits whole or not at all: this is what a sweep that dies after
+    hours keeps, every configuration it finished, in the order it finished them.
+    """
+
+    def record_measured(self, measurement: MeasuredConfiguration) -> None: ...
+
+
+class GenerationTrail(Protocol):
+    """Each mode-E case the moment its reply is read. Durable in production, in-memory in tests.
+
+    Not the verdict table, which commits whole or not at all: this is what a run keeps when the
+    generator goes away hours in, every case it already paid for, and what a rerun is handed back
+    (`run verdicts --resume-from`) so those cases are not generated a second time.
+    """
+
+    def record_generated(self, case: GeneratedCase) -> None: ...

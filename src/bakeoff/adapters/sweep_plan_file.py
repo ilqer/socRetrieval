@@ -50,11 +50,12 @@ def _arm(entry: object, path: Path) -> ArmSweep:
     return ArmSweep(
         arm_id=_text(entry, "arm_id", path),
         # An arm with nothing to sweep still tries one configuration, written as an empty table.
-        options_to_try=tuple(_options(option) for option in options) or ({},),
+        options_to_try=tuple(read_options(option) for option in options) or ({},),
     )
 
 
-def _options(option: Mapping[str, object]) -> Mapping[str, ProtocolValue]:
+def read_options(option: Mapping[str, object]) -> Mapping[str, ProtocolValue]:
+    """One option table, as a plan or a closed selection spells it."""
     return {str(name): _protocol_value(value) for name, value in option.items()}
 
 

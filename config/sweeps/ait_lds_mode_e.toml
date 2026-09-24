@@ -1,0 +1,23 @@
+# Mode-E plan for A5 and A6 at the 10k and 100k rungs. See `ait_lds_mode_e_1k.toml` for the
+# generator, the agent model and each option. A0 is not here: it is the smallest rung's arm
+# (BUILD-PLAN phase 3 item 6), and at 10k the rung alone is several times the window.
+#
+# CHAIN is left out. On AIT-LDS every CHAIN query is an attack, so a CHAIN cell holds nothing an
+# arm could cry wolf at, and the verdict scorer refuses it rather than write a flawless
+# false_positive_rate (ARCHITECTURE 20, "A cell that cannot be wrong is refused").
+
+corpus_id = "ait_lds"
+rung_sizes = [10000, 100000]
+query_classes = ["POINT_LOOKUP", "PRECEDENT"]
+
+[[arms]]
+arm_id = "a5_text_to_query"
+options = [
+  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", agent_reasoning_effort = "none", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
+]
+
+[[arms]]
+arm_id = "a6_agent_bm25"
+options = [
+  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", agent_reasoning_effort = "none", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
+]

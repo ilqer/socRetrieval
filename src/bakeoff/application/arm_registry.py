@@ -7,9 +7,10 @@ which is how a new variant comes to need edits in places nobody remembers.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from bakeoff.application.ports import (
+    AgentModel,
     Clock,
     EmbeddingModel,
     EventStore,
@@ -55,6 +56,12 @@ class ArmDependencies:
     new_embedding_model: Callable[[Mapping[str, ProtocolValue]], EmbeddingModel]
     new_reranker: Callable[[Mapping[str, ProtocolValue]], Reranker]
     new_token_counter: Callable[[Mapping[str, ProtocolValue]], TokenCounter]
+    new_agent_model: Callable[[Mapping[str, ProtocolValue]], AgentModel] = field(
+        default=lambda _options: _no_agent_model()
+    )
+    """Widened for A5 and A6, whose retrieval is a model's loop of tool calls. A default rather
+    than a required field: every other arm builds without one, and one that asked for it anyway
+    is refused by name."""
 
 
 type ArmFactory = Callable[[ArmDependencies, Mapping[str, ProtocolValue]], Retriever]
@@ -94,3 +101,10 @@ def registered_arm_ids() -> tuple[str, ...]:
 
 def is_registered(arm_id: str) -> bool:
     return arm_id in _ARM_FACTORIES
+
+
+def _no_agent_model() -> AgentModel:
+    raise InvalidConfigurationError(
+        "this arm needs an agent model and none was wired; A5 and A6 are built by the composition "
+        "root with one"
+    )

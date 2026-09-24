@@ -30,11 +30,16 @@ class ChecksumMismatchError(BakeoffError):
 
 
 class UnparseableRecordError(BakeoffError):
-    """A raw line does not match its loader's format, so it is refused rather than skipped."""
+    """A raw line does not match its loader's format. A labelled line is always refused, since
+    skipping it would lose a label; a loader may drop an unlabelled one only if it says why."""
 
 
 class DanglingLabelError(BakeoffError):
     """A label points at a file or line the corpus does not contain."""
+
+
+class UnknownAttackStepError(BakeoffError):
+    """A corpus label names no attack step the loader declares, so its step would be a guess."""
 
 
 class RungUnreachableError(BakeoffError):
@@ -88,3 +93,17 @@ class MalformedSplitFileError(BakeoffError):
 
 class MalformedSweepPlanError(BakeoffError):
     """A sweep plan file does not match the plan schema; it is refused, not partly run."""
+
+
+class AwaitingManualResponseError(BakeoffError):
+    """The manual transcript path wrote prompts and has no replies to them yet. Not a failure of
+    the run: paste the replies where the message says and run it again."""
+
+
+class GeneratorUnavailableError(BakeoffError):
+    """The generator could not be reached, or replied with something other than a completion."""
+
+
+class MalformedTranscriptError(BakeoffError):
+    """A pasted responses file is not a JSON object of reply texts. A fault of the paste, not of
+    the model: scored as the model's unreadable reply, it would mark each case of a batch a miss."""

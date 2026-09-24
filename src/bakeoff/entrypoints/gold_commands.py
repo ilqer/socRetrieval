@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from bakeoff.adapters.query_record import read_query_file
 from bakeoff.adapters.query_split_file import read_query_split, write_query_split
 from bakeoff.application.ground_truth_validation import (
+    ClassFloor,
     GroundTruthScope,
     GroundTruthTargets,
     validate_ground_truth,
 )
 from bakeoff.domain.errors import InvalidConfigurationError
+from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.query_split import SplitRole, draw_query_split
 from bakeoff.entrypoints.compose import FIXTURE_CORPUS_ID, Composition
 from bakeoff.entrypoints.corpus_commands import (
@@ -43,10 +45,17 @@ def register_gold_commands(
     add_rung_arguments(validate)
     validate.add_argument("--split", type=Path, default=None, help="a split file to check too")
     # Lowering a count is the command line's place in the resolution order (ARCHITECTURE.md 7):
-    # a fixture of ten queries cannot meet the protocol's 150 per class, and says so.
-    validate.add_argument("--minimum-cases-per-class", type=int, default=None)
-    validate.add_argument("--minimum-null-cases-per-class", type=int, default=None)
-    validate.add_argument("--minimum-answerable-malicious-cases-per-class", type=int, default=None)
+    # a fixture of ten queries cannot meet the protocol's 150 per class, and says so. A value N
+    # lowers every class; CLASS=N lowers one class the corpus cannot supply (protocol 4.4), and
+    # that cell is reported as underpowered rather than padded.
+    for flag in _FLOOR_FLAGS:
+        validate.add_argument(
+            f"--{flag.argument.replace('_', '-')}",
+            action="append",
+            default=None,
+            metavar="N|CLASS=N",
+            help="repeatable; a bare value applies to every class",
+        )
     validate.set_defaults(run=_validate)
 
     split = actions.add_parser("split", help="draw the tuning and reporting split, once")
@@ -91,21 +100,98 @@ def _validate(composition: Composition, arguments: argparse.Namespace) -> int:
     return 0
 
 
-def _targets(composition: Composition, arguments: argparse.Namespace) -> GroundTruthTargets:
-    protocol_targets = GroundTruthTargets.from_protocol(composition.protocol)
-    overrides = {
-        name: value
-        for name, value in (
-            ("minimum_cases_per_class", arguments.minimum_cases_per_class),
-            ("minimum_null_cases_per_class", arguments.minimum_null_cases_per_class),
-            (
-                "minimum_answerable_malicious_cases_per_class",
-                arguments.minimum_answerable_malicious_cases_per_class,
-            ),
+@dataclass(frozen=True, slots=True)
+class _FloorFlag:
+    """One validate flag: the ClassFloor field it lowers, and how its value is read."""
+
+    argument: str
+    floor_field: str
+    parse: type[int] | type[float]
+
+
+_FLOOR_FLAGS = (
+    _FloorFlag("minimum_cases_per_class", "minimum_cases", int),
+    _FloorFlag("minimum_null_cases_per_class", "minimum_null_cases", int),
+    _FloorFlag(
+        "minimum_answerable_malicious_cases_per_class", "minimum_answerable_malicious_cases", int
+    ),
+    _FloorFlag("null_case_share_target", "null_case_share_target", float),
+)
+
+
+@dataclass(slots=True)
+class _FloorDraft:
+    """A floor while the flags are being read; frozen into a ClassFloor once they all are."""
+
+    minimum_cases: int
+    minimum_null_cases: int
+    minimum_answerable_malicious_cases: int
+    null_case_share_target: float
+
+    @classmethod
+    def of(cls, floor: ClassFloor) -> _FloorDraft:
+        return cls(
+            floor.minimum_cases,
+            floor.minimum_null_cases,
+            floor.minimum_answerable_malicious_cases,
+            floor.null_case_share_target,
         )
-        if value is not None
-    }
-    return replace(protocol_targets, **overrides)
+
+    def lower(self, floor_field: str, value: int | float) -> None:
+        setattr(self, floor_field, value)
+
+    def frozen(self) -> ClassFloor:
+        return ClassFloor(
+            minimum_cases=self.minimum_cases,
+            minimum_null_cases=self.minimum_null_cases,
+            minimum_answerable_malicious_cases=self.minimum_answerable_malicious_cases,
+            null_case_share_target=self.null_case_share_target,
+        )
+
+
+def _targets(composition: Composition, arguments: argparse.Namespace) -> GroundTruthTargets:
+    """Bare values lower the floor every class shares; CLASS=N values then lower one class's."""
+    protocol_targets = GroundTruthTargets.from_protocol(composition.protocol)
+    shared = _FloorDraft.of(protocol_targets.floor_for(QueryClass.POINT_LOOKUP))
+    per_class: list[tuple[QueryClass, str, int | float]] = []
+    for flag in _FLOOR_FLAGS:
+        for text in getattr(arguments, flag.argument) or ():
+            class_name, _, value_text = text.rpartition("=")
+            value = _floor_value(flag, text, value_text)
+            if class_name:
+                per_class.append((_query_class_named(class_name, text), flag.floor_field, value))
+            else:
+                shared.lower(flag.floor_field, value)
+    drafts: dict[QueryClass, _FloorDraft] = {}
+    for query_class, floor_field, value in per_class:
+        drafts.setdefault(query_class, _FloorDraft.of(shared.frozen())).lower(floor_field, value)
+    return replace(
+        protocol_targets,
+        minimum_cases_per_class=shared.minimum_cases,
+        minimum_null_cases_per_class=shared.minimum_null_cases,
+        minimum_answerable_malicious_cases_per_class=shared.minimum_answerable_malicious_cases,
+        null_case_share_target=shared.null_case_share_target,
+        class_floors={query_class: draft.frozen() for query_class, draft in drafts.items()},
+    )
+
+
+def _floor_value(flag: _FloorFlag, text: str, value_text: str) -> int | float:
+    try:
+        return flag.parse(value_text)
+    except ValueError as malformed:
+        raise InvalidConfigurationError(
+            f"--{flag.argument.replace('_', '-')} takes N or CLASS=N, got {text!r}"
+        ) from malformed
+
+
+def _query_class_named(class_name: str, text: str) -> QueryClass:
+    try:
+        return QueryClass(class_name)
+    except ValueError as unknown:
+        raise InvalidConfigurationError(
+            f"{text!r} names no query class; the classes are "
+            f"{[member.value for member in QueryClass]}"
+        ) from unknown
 
 
 def _split(composition: Composition, arguments: argparse.Namespace) -> int:
