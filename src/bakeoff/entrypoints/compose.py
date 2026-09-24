@@ -32,6 +32,10 @@ from bakeoff.adapters.local_server_agent_model import LocalServerAgentModel
 from bakeoff.adapters.local_server_generator import LocalServerGenerator
 from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator
 from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
+from bakeoff.adapters.notes_then_verdict_generator import (
+    NOTES_THEN_VERDICT_STAGES,
+    NotesThenVerdictGenerator,
+)
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
 from bakeoff.adapters.protocol_file import load_protocol_constants
@@ -72,6 +76,8 @@ TEMPLATE_MINING_CHOICES = ("drain3", "none")
 LOCAL_SERVER = "local-server"
 MANUAL_TRANSCRIPT = "manual-transcript"
 GENERATOR_CHOICES = (LOCAL_SERVER, MANUAL_TRANSCRIPT)
+ONE_VERDICT_STAGE = 1
+VERDICT_STAGE_CHOICES = (ONE_VERDICT_STAGE, NOTES_THEN_VERDICT_STAGES)
 LOCAL_SERVER_URL_VARIABLE = "BAKEOFF_LOCAL_SERVER_URL"
 ENCODE_BATCH_PADDED_TOKENS_VARIABLE = "BAKEOFF_ENCODE_BATCH_PADDED_TOKENS"
 DEFAULT_LOCAL_SERVER_URL = "http://127.0.0.1:8080"
@@ -382,6 +388,9 @@ class GeneratorChoice:
     cases_per_batch: int
     reasoning_effort: str | None = None
     """Sent to a served model and recorded in its identity; None leaves the server's default."""
+    verdict_stages: int = ONE_VERDICT_STAGE
+    """One call a case, or notes on the events first and the verdict second
+    (`NotesThenVerdictGenerator`)."""
 
 
 def new_token_counter(model_id: str) -> TokenCounter:
@@ -394,19 +403,28 @@ def new_generator(
 ) -> Generator:
     """The one place that knows which class answers for each generator choice."""
     protocol = composition.protocol
-    if choice.kind == LOCAL_SERVER:
-        return LocalServerGenerator(
-            LocalServerOptions(
-                base_url=choice.server_url,
-                model=choice.model,
-                temperature=protocol.require_decimal("generator.temperature"),
-                max_output_tokens=protocol.require_integer("generator.max_output_tokens"),
-                timeout_seconds=choice.request_timeout_seconds,
-                reasoning_effort=choice.reasoning_effort,
-            ),
-            composition.clock,
+    if choice.verdict_stages not in VERDICT_STAGE_CHOICES:
+        raise InvalidConfigurationError(
+            f"a verdict takes one of {VERDICT_STAGE_CHOICES} stages, not {choice.verdict_stages}"
         )
+    if choice.kind == LOCAL_SERVER:
+        options = LocalServerOptions(
+            base_url=choice.server_url,
+            model=choice.model,
+            temperature=protocol.require_decimal("generator.temperature"),
+            max_output_tokens=protocol.require_integer("generator.max_output_tokens"),
+            timeout_seconds=choice.request_timeout_seconds,
+            reasoning_effort=choice.reasoning_effort,
+        )
+        if choice.verdict_stages == NOTES_THEN_VERDICT_STAGES:
+            return NotesThenVerdictGenerator(options, composition.clock)
+        return LocalServerGenerator(options, composition.clock)
     if choice.kind == MANUAL_TRANSCRIPT:
+        if choice.verdict_stages != ONE_VERDICT_STAGE:
+            raise InvalidConfigurationError(
+                "a manual transcript pastes one reply a case, so its verdicts take one stage: "
+                "the notes of a first call would have to be pasted into the second by hand"
+            )
         if choice.transcript_directory is None:
             raise InvalidConfigurationError(
                 "a manual transcript needs --transcript-directory: the prompts are written there "

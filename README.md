@@ -124,6 +124,11 @@ the classification, and says to write them in that order; `verdict-prompt-v4` ad
 definition of malicious. The id enters every row's config hash, so two wordings never pool and a
 trail kept in one is never reused in the other. A0's `prompt_overhead_tokens` (480) was measured
 at v2; v3 adds 14 Qwen3 tokens and v4 adds 94, so plan A0 with the overhead of the wording it reads.
+`--verdict-stages 2` puts each case to the served model twice: first for one line on what each
+event it would cite shows, then for the verdict, with those notes after the events. Its model is
+recorded as `... verdict_stages=2 notes=event-notes-v1`, so it never pools with one-call runs, and
+a case's tokens and GPU seconds count both calls. The notes lengthen the verdict prompt, which
+A0's window does not budget for; the manual transcript path takes one stage only.
 
 ```bash
 uv run bakeoff run controls --corpus ait_lds --data-root <dir> --queries $Q --split $S \

@@ -9,7 +9,7 @@ Three point lookups on the reporting side: carol's is malicious (gold e2), alice
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -19,8 +19,11 @@ import pytest
 from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
 from bakeoff.adapters.in_memory_generation_trail import InMemoryGenerationTrail
 from bakeoff.adapters.in_memory_result_sink import InMemoryResultSink
+from bakeoff.adapters.local_server_generator import LocalServerGenerator
 from bakeoff.adapters.manual_transcript_generator import ManualTranscriptGenerator
+from bakeoff.adapters.notes_then_verdict_generator import NotesThenVerdictGenerator
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
+from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
 from bakeoff.adapters.oracle_arm import build_oracle_arm
 from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, ArmFactory, register_arm
@@ -53,6 +56,7 @@ from bakeoff.domain.sweep_plan import ArmSweep, ClosedSelection, SelectedConfigu
 from bakeoff.domain.verdict_scoring import CaseScorer, GeneratedCase
 from bakeoff.domain.verdicts import GenerationResult, TokenPrices, VerdictClassification
 from bakeoff.entrypoints.compose import Composition
+from completion_server import CompletionServer, completion_saying
 from event_builders import make_event
 from fake_agent_model import COST_PER_CALL
 from fake_embedding_model import FakeEmbeddingModel
@@ -60,6 +64,7 @@ from fake_generator import FakeGenerator
 from fake_reranker import FakeReranker
 from fake_token_counter import FakeTokenCounter
 from query_builders import equals_predicate, make_query
+from stepping_clock import SteppingClock
 
 CORPUS_ID = "fixture"
 RUNG_SIZE = 12
@@ -546,6 +551,40 @@ def test_an_unreadable_reply_is_scored_as_its_case_and_the_run_goes_on(
     assert "no JSON object" in unreadable[0].generation.verdict.rationale
 
 
+class RefusedAfterNotesGenerator(FakeGenerator):
+    """A two-call generator whose verdict reply always fails the schema, after notes that cost
+    `NOTES_COST` tokens in and out."""
+
+    NOTES_COST = (100, 30)
+
+    def generate(self, query: EvaluationQuery, prompt: Prompt) -> GenerationResult:
+        self.prompts.append(prompt)
+        earlier_input, earlier_output = self.NOTES_COST
+        raise VerdictSchemaViolationError(
+            f"{query.query_id}: the reply holds no JSON object",
+            earlier_input_token_count=earlier_input,
+            earlier_output_token_count=earlier_output,
+        )
+
+
+@pytest.mark.usefixtures("arms")
+def test_an_unreadable_reply_counts_what_the_calls_before_it_cost(
+    composition: Composition,
+) -> None:
+    """Cost is additive (ARCHITECTURE 20): the notes were paid for whatever the verdict call
+    returned, so the refused case carries them beside the prompt the run counts itself."""
+    generator = RefusedAfterNotesGenerator()
+    trail = InMemoryGenerationTrail()
+
+    verdict_run(composition, generator, InMemoryResultSink(), trail=trail).run(PLAN, selection_of())
+
+    notes_input, notes_output = RefusedAfterNotesGenerator.NOTES_COST
+    for prompt, refused in zip(generator.prompts, trail.generated, strict=True):
+        assert refused.is_unreadable_reply
+        assert refused.generation.input_token_count == len(prompt.full_text.split()) + notes_input
+        assert refused.generation.output_token_count == notes_output
+
+
 @pytest.mark.usefixtures("arms")
 def test_every_case_reaches_the_trail_as_it_is_answered(composition: Composition) -> None:
     trail = InMemoryGenerationTrail()
@@ -646,6 +685,53 @@ def test_a_case_generated_under_another_configuration_is_generated_again(
     )
 
     assert generator.call_count == 6
+
+
+# ---- two calls a case, notes first -----------------------------------------------------------
+
+
+@pytest.fixture
+def completion_server() -> Iterator[CompletionServer]:
+    server = CompletionServer()
+    yield server
+    server.close()
+
+
+def served_options(url: str) -> LocalServerOptions:
+    return LocalServerOptions(
+        base_url=url, model="qwen3-8b", temperature=0.0, max_output_tokens=4000, timeout_seconds=5.0
+    )
+
+
+@pytest.mark.usefixtures("arms")
+def test_two_calls_a_case_are_one_generation_costing_both_and_hashed_apart(
+    composition: Composition, completion_server: CompletionServer
+) -> None:
+    """Each of the six cases is asked for notes and then for its verdict, which abstains."""
+    notes = completion_saying("- [e2] carol", prompt_tokens=100, completion_tokens=30)
+    completion_server.replies_in_turn = [notes, completion_server.completion] * 6
+    two_call_sink, one_call_sink = InMemoryResultSink(), InMemoryResultSink()
+    options = served_options(completion_server.url)
+
+    verdict_run(
+        composition, NotesThenVerdictGenerator(options, SteppingClock()), two_call_sink
+    ).run(PLAN, selection_of())
+    verdict_run(composition, LocalServerGenerator(options, SteppingClock()), one_call_sink).run(
+        PLAN, selection_of()
+    )
+
+    assert len(completion_server.requests) == 6 * 2 + 6
+    rows = two_call_sink.verdict_rows_of(TABLE)
+    assert {row["generator_model_version"] for row in rows} == {
+        "local-server:qwen3-8b reasoning_effort=server-default verdict_stages=2 "
+        "notes=event-notes-v1"
+    }
+    one_call_hashes = {row["config_hash"] for row in one_call_sink.verdict_rows_of(TABLE)}
+    assert one_call_hashes.isdisjoint(row["config_hash"] for row in rows)
+    case_rows = two_call_sink.case_outcome_rows_of(TABLE)
+    assert {row["input_token_count"] for row in case_rows} == {100 + 321}
+    assert {row["output_token_count"] for row in case_rows} == {30 + 45}
+    assert [number_in(row, "gpu_seconds") for row in case_rows] == pytest.approx([0.5] * 6)
 
 
 # ---- an agent's loop is part of its case -----------------------------------------------------

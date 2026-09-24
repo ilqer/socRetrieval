@@ -22,6 +22,8 @@ from bakeoff.domain.prompts import (
     build_prompt,
     cap_text_to_tokens,
     digest_of_prompt,
+    event_notes_prompt,
+    prompt_with_event_notes,
     verdict_schema_block,
 )
 from bakeoff.domain.queries import QueryClass
@@ -278,6 +280,36 @@ def test_a_reply_in_the_rationale_first_order_reads_as_the_same_verdict() -> Non
 
     assert list(in_order)[-1] == "classification"
     assert read(in_order) == read(values)
+
+
+def test_the_notes_call_reads_the_verdict_prompts_question_and_events_as_they_are() -> None:
+    """Built from the finished prompt, so both calls see the events a one-call run would."""
+    prompt = build_prompt(make_query("PL-1"), EVIDENCE, VOCABULARY, RATIONALE_FIRST_PROMPT_TEMPLATE)
+
+    notes = event_notes_prompt(prompt)
+
+    assert notes.user_text == prompt.user_text
+    assert "one line for each event you would cite" in notes.system_text
+    assert "no answer, no classification and no JSON" in notes.system_text
+    assert "Reply with one JSON object" not in notes.system_text
+
+
+def test_the_verdict_call_reads_the_notes_after_the_events() -> None:
+    prompt = build_prompt(make_query("PL-1"), EVIDENCE, VOCABULARY)
+
+    with_notes = prompt_with_event_notes(prompt, "- [fox/web/access.log:40] a GET of the root\n")
+
+    assert with_notes.system_text == prompt.system_text
+    assert with_notes.user_text == (
+        f"{prompt.user_text}\n\nNotes you wrote on these events before this reply:\n"
+        "- [fox/web/access.log:40] a GET of the root"
+    )
+
+
+def test_no_notes_are_said_rather_than_left_blank() -> None:
+    prompt = build_prompt(make_query("PL-1"), EVIDENCE, VOCABULARY)
+
+    assert prompt_with_event_notes(prompt, "  \n").user_text.endswith("\n(no notes)")
 
 
 def test_an_event_within_the_cap_is_left_whole() -> None:

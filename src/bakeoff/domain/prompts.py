@@ -17,6 +17,10 @@ model commits to a label before it writes its rationale or chooses its evidence.
 same keys with the rationale first and the classification last, and says so; v4 adds a triage
 definition of malicious. Every template asks for every field of `Verdict` and no other, so one
 parser reads each template's reply: a JSON object's keys have no order.
+
+The same hypothesis can be tested in two calls (`event_notes_prompt`, `prompt_with_event_notes`):
+the model first notes what each event it would cite shows, then is put the verdict prompt with
+those notes after the events. Both are built from the finished verdict prompt, in any template.
 """
 
 from __future__ import annotations
@@ -115,6 +119,23 @@ PROMPT_TEMPLATES: Final[Mapping[str, PromptTemplate]] = {
     )
 }
 
+EVENT_NOTES_PROMPT_ID: Final = "event-notes-v1"
+"""Names the wording of the notes a two-call generator asks for first (`event_notes_prompt`) and
+hands to its verdict call (`prompt_with_event_notes`). The verdict prompt's own id does not cover
+it, so the generator names it in the model's recorded identity. Change it with the wording."""
+
+_EVENT_NOTES_INSTRUCTIONS: Final = "\n".join(
+    [
+        "You assist a SOC analyst. You are given a question about security logs and the log "
+        "events retrieved for it. Before the question is answered, say what the events show.",
+        "- Write one line for each event you would cite in answering the question: a dash, the "
+        "event's id in square brackets as it is shown, then what that event shows.",
+        "- Write nothing but those lines: no answer, no classification and no JSON.",
+    ]
+)
+_EVENT_NOTES_HEADING: Final = "Notes you wrote on these events before this reply:"
+_NO_EVENT_NOTES: Final = "(no notes)"
+
 
 @dataclass(frozen=True, slots=True)
 class AnswerVocabulary:
@@ -208,6 +229,26 @@ def build_prompt(
         ]
     )
     return Prompt(system_text=system_text, user_text=user_text)
+
+
+def event_notes_prompt(prompt: Prompt) -> Prompt:
+    """The first of two calls: the verdict prompt's question and events, asked for notes on what
+    each event shows rather than for a verdict.
+
+    Built from the finished verdict prompt rather than from the evidence, so both calls read the
+    events exactly as a one-call run shows them, cut and ordered once, by the runner.
+    """
+    return Prompt(system_text=_EVENT_NOTES_INSTRUCTIONS, user_text=prompt.user_text)
+
+
+def prompt_with_event_notes(prompt: Prompt, notes: str) -> Prompt:
+    """The second of two calls: the verdict prompt, with the first call's notes after the events."""
+    return Prompt(
+        system_text=prompt.system_text,
+        user_text="\n".join(
+            [prompt.user_text, "", _EVENT_NOTES_HEADING, notes.strip() or _NO_EVENT_NOTES]
+        ),
+    )
 
 
 def cap_text_to_tokens(text: str, token_cap: int, count_tokens: Callable[[str], int]) -> str:

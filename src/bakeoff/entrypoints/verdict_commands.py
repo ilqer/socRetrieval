@@ -15,6 +15,8 @@ AIT-LDS, is left out by name rather than by editing the plan the selection was p
 `--prompt-template` chooses the verdict prompt's wording (`domain/prompts.py`), verdict-prompt-v2
 unless it is named. Its id is recorded in every verdict row and enters each config hash, so runs
 in two wordings never pool and a trail kept in one is never reused in another.
+`--verdict-stages 2` puts each case to the served model twice, notes on the events first and the
+verdict second (`notes_then_verdict_generator`); the served model's recorded identity says so.
 
 Every case answered is written to `<run_id>.progress.jsonl` beside the run and narrated on stderr
 (`generation_trail_file`). A run the server walked out on says so and names its trail;
@@ -62,6 +64,8 @@ from bakeoff.entrypoints.compose import (
     GENERATOR_CHOICES,
     LOCAL_SERVER_URL_VARIABLE,
     MANUAL_TRANSCRIPT,
+    ONE_VERDICT_STAGE,
+    VERDICT_STAGE_CHOICES,
     Composition,
     GeneratorChoice,
     arm_dependencies,
@@ -131,6 +135,15 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
         help="the verdict prompt's wording, recorded and hashed with the run: v3 asks for the "
         "rationale first and the classification last, v4 adds a triage definition of malicious; "
         f"default: {PROMPT_TEMPLATE_ID}",
+    )
+    verdicts.add_argument(
+        "--verdict-stages",
+        type=int,
+        choices=VERDICT_STAGE_CHOICES,
+        default=ONE_VERDICT_STAGE,
+        help="2 asks the served model what each event it would cite shows, then for the verdict "
+        "with those notes; recorded in the model's identity, and both calls are counted in the "
+        f"case's cost; default: {ONE_VERDICT_STAGE}",
     )
     verdicts.add_argument("--transcript-directory", type=Path, default=None)
     verdicts.add_argument("--cases-per-batch", type=int, default=DEFAULT_CASES_PER_BATCH)
@@ -215,6 +228,7 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             transcript_directory=arguments.transcript_directory,
             cases_per_batch=arguments.cases_per_batch,
             reasoning_effort=arguments.reasoning_effort,
+            verdict_stages=arguments.verdict_stages,
         ),
         token_counter,
     )

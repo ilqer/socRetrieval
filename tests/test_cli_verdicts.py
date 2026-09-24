@@ -19,9 +19,10 @@ import pyarrow.parquet as pq
 import pytest
 
 from bakeoff.adapters.agent_bm25_arm import build_agent_bm25_arm
+from bakeoff.adapters.notes_then_verdict_generator import NotesThenVerdictGenerator
 from bakeoff.adapters.sweep_progress_file import PROGRESS_SUFFIX
 from bakeoff.application.arm_registry import ArmDependencies, ArmFactory, register_arm
-from bakeoff.domain.errors import GeneratorUnavailableError
+from bakeoff.domain.errors import GeneratorUnavailableError, InvalidConfigurationError
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.prompts import Prompt
 from bakeoff.domain.protocol import ProtocolValue
@@ -30,7 +31,14 @@ from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult, Retrieved
 from bakeoff.domain.verdicts import GenerationResult
 from bakeoff.entrypoints import verdict_commands
 from bakeoff.entrypoints.cli import main
-from bakeoff.entrypoints.compose import arm_dependencies
+from bakeoff.entrypoints.compose import (
+    LOCAL_SERVER,
+    MANUAL_TRANSCRIPT,
+    Composition,
+    GeneratorChoice,
+    arm_dependencies,
+    new_generator,
+)
 from fake_agent_model import COST_PER_CALL, FakeAgentModel
 from fake_generator import FakeGenerator
 from fake_token_counter import FakeTokenCounter
@@ -432,6 +440,54 @@ def test_the_prompt_template_is_chosen_on_the_command_line_and_named_in_the_tabl
     assert {prompt.system_text.splitlines()[-1] for prompt in generator.prompts} == {
         last_system_line
     }
+
+
+@pytest.mark.parametrize(("chosen", "stages"), [((), 1), (("--verdict-stages", "2"), 2)])
+def test_the_verdict_stages_are_chosen_on_the_command_line(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, chosen: tuple[str, ...], stages: int
+) -> None:
+    choices: list[GeneratorChoice] = []
+
+    def generator_for(
+        _composition: Composition, choice: GeneratorChoice, _counter: FakeTokenCounter
+    ) -> FakeGenerator:
+        choices.append(choice)
+        return FakeGenerator()
+
+    monkeypatch.setattr(verdict_commands, "new_generator", generator_for)
+
+    assert main(prepared.served("--selection", str(prepared.selection), *chosen)) == 0
+
+    assert [choice.verdict_stages for choice in choices] == [stages]
+
+
+def choice_of(kind: str, verdict_stages: int, tmp_path: Path) -> GeneratorChoice:
+    return GeneratorChoice(
+        kind=kind,
+        model="qwen3-8b",
+        server_url="http://127.0.0.1:8080",
+        request_timeout_seconds=5.0,
+        transcript_directory=tmp_path,
+        cases_per_batch=10,
+        reasoning_effort="none",
+        verdict_stages=verdict_stages,
+    )
+
+
+def test_two_verdict_stages_are_served_by_the_notes_then_verdict_generator(
+    composition: Composition, tmp_path: Path
+) -> None:
+    generator = new_generator(composition, choice_of(LOCAL_SERVER, 2, tmp_path), FakeTokenCounter())
+
+    assert isinstance(generator, NotesThenVerdictGenerator)
+    assert generator.model_version.endswith("verdict_stages=2 notes=event-notes-v1")
+
+
+def test_two_verdict_stages_are_refused_on_the_manual_transcript_path(
+    composition: Composition, tmp_path: Path
+) -> None:
+    with pytest.raises(InvalidConfigurationError, match="one stage"):
+        new_generator(composition, choice_of(MANUAL_TRANSCRIPT, 2, tmp_path), FakeTokenCounter())
 
 
 def test_an_unknown_prompt_template_is_refused(
