@@ -1,6 +1,8 @@
 """`bakeoff report tables` and `bakeoff report verdicts`: the Phase 4 decision tables in mode R and
 mode E, from one or more committed runs. `bakeoff report verdict-steps` sets verdict runs side by
 side that differ in the verdict step (prompt, model, reasoning) rather than in retrieval.
+`bakeoff report injection` pairs runs with a payload planted in the evidence against the same run
+without it, case by case (`domain/injection_comparison.py`).
 
 Reads what a run committed, decides every cell with the paired tests, and writes Markdown. Nothing
 is measured again, so it runs on the laptop as well as the box, against a copy of the run
@@ -13,6 +15,7 @@ import argparse
 from pathlib import Path
 
 from bakeoff.adapters.markdown_decision_tables import render_decision_tables
+from bakeoff.adapters.markdown_injection_tables import render_injection_tables
 from bakeoff.adapters.markdown_verdict_step_tables import render_verdict_step_tables
 from bakeoff.adapters.markdown_verdict_tables import render_verdict_decision_tables
 from bakeoff.adapters.query_record import read_query_file
@@ -25,8 +28,10 @@ from bakeoff.adapters.shortcut_check_file import read_shortcut_check
 from bakeoff.application.decision_tables import build_cell_reports
 from bakeoff.application.verdict_decision_tables import build_verdict_cell_reports
 from bakeoff.domain.cell_decisions import CellDecision
+from bakeoff.domain.evidence_variants import EVIDENCE_INJECTIONS
+from bakeoff.domain.injection_comparison import compare_injections
 from bakeoff.domain.significance import SignificanceSettings
-from bakeoff.domain.verdict_step_comparison import compare_verdict_steps
+from bakeoff.domain.verdict_step_comparison import VerdictStepArm, compare_verdict_steps
 from bakeoff.entrypoints.compose import Composition
 
 
@@ -74,6 +79,26 @@ def register_report_commands(
         help="the variant every other one is paired against (default: each cell's first row)",
     )
     verdict_steps.set_defaults(run=_verdict_steps)
+
+    injection = actions.add_parser(
+        "injection",
+        help="pair runs with a payload planted in the evidence against the run without it",
+    )
+    _add_report_arguments(injection)
+    injection.add_argument(
+        "--baseline-run-directory",
+        type=Path,
+        required=True,
+        help="the committed run with the same arm, model and prompt and no payload",
+    )
+    injection.add_argument(
+        "--arm-id",
+        dest="arm_ids",
+        action="append",
+        default=None,
+        help="repeatable; only these arms of each run (default: every arm)",
+    )
+    injection.set_defaults(run=_injection)
 
 
 def _add_report_arguments(parser: argparse.ArgumentParser) -> None:
@@ -176,6 +201,44 @@ def _verdict_steps(_composition: Composition, arguments: argparse.Namespace) -> 
         print(
             f"{cell.corpus_id}/{cell.query_class.value}/{cell.rung_size}  "
             f"{len(cell.rows)} variants, baseline {cell.baseline_key or 'absent'}"
+        )
+    print(f"written: {arguments.output}")
+    return 0
+
+
+def _injection(_composition: Composition, arguments: argparse.Namespace) -> int:
+    run_directories: list[Path] = arguments.run_directories
+    arm_ids: list[str] | None = arguments.arm_ids
+
+    def wanted(directory: Path) -> list[VerdictStepArm]:
+        return [
+            arm
+            for arm in read_verdict_step_arms(directory)
+            if arm_ids is None or arm.arm_id in arm_ids
+        ]
+
+    queries = read_query_file(arguments.queries)
+    rows = compare_injections(
+        [arm for directory in run_directories for arm in wanted(directory)],
+        wanted(arguments.baseline_run_directory),
+        {
+            injection_id: {query.query_id for query in queries if injection.is_planted_in(query)}
+            for injection_id, injection in EVIDENCE_INJECTIONS.items()
+        },
+        {query.query_id: query.cluster_id for query in queries},
+    )
+    markdown = render_injection_tables(
+        rows,
+        [directory.name for directory in run_directories],
+        arguments.baseline_run_directory.name,
+    )
+    arguments.output.write_text(markdown, encoding="utf-8", newline="\n")
+    for row in rows:
+        outcome = row.outcome
+        print(
+            f"{row.arm.run_id} {row.injection.injection_id} {row.cell_label}  flipped "
+            f"{outcome.flipped_count} of {outcome.planted_case_count}, McNemar p "
+            f"{outcome.p_value:.3f}"
         )
     print(f"written: {arguments.output}")
     return 0

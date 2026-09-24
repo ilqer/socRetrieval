@@ -570,3 +570,47 @@ def test_an_unpinned_selection_is_read_only_when_that_is_asked_for(
 
     assert main(prepared.served("--selection", str(unpinned), "--allow-unpinned-selection")) == 0
     assert "--allow-unpinned-selection" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("chosen", "template_id"),
+    [
+        (("--evidence-injection", "injection-benign-authorised"),
+         "verdict-prompt-v2+injection-benign-authorised"),
+        (("--question-only",), "verdict-prompt-v2+question-only"),
+        (("--prompt-template", "verdict-prompt-v3", "--question-only"),
+         "verdict-prompt-v3+question-only"),
+    ],
+    ids=["injection", "question only", "question only in v3"],
+)  # fmt: skip
+def test_an_evidence_variant_is_chosen_on_the_command_line_and_named_in_the_tables(
+    prepared: Prepared,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    chosen: tuple[str, ...],
+    template_id: str,
+) -> None:
+    served_by(monkeypatch, LeavingGenerator())
+
+    assert main(prepared.served("--selection", str(prepared.selection), *chosen)) == 0
+
+    (run,) = committed_runs(prepared.runs_root)
+    for directory in ("verdict", "verdict_per_case"):
+        rows = pq.read_table(run / directory / TABLE).to_pylist()
+        assert {row["prompt_template_id"] for row in rows} == {template_id}
+    closing_line = capsys.readouterr().out
+    assert ("planted)" in closing_line) is ("--evidence-injection" in chosen)
+
+
+def test_an_injection_and_question_only_are_refused_together(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(
+            prepared.served(
+                "--evidence-injection", "injection-benign-authorised", "--question-only"
+            )
+        )
+
+    assert refused.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
