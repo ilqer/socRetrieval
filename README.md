@@ -58,9 +58,11 @@ uv run bakeoff gold split    --queries $Q --output <split.json>      # drawn onc
 ```
 
 `corpus build --queries` pins every query's bedrock into the smallest rung it is used at.
-`gold validate` exits 1 and names each violated rule; without the three `--minimum-*` flags it
-demands the protocol's counts, which a ten-query fixture cannot meet. Pass `--split` to check a
-split file against the queries too. See ARCHITECTURE.md section 18 for the schema and the rules.
+`gold validate` exits 1 and names each violated rule; without the `--minimum-*` flags it demands
+the protocol's counts, which a ten-query fixture cannot meet. Each flag takes `N` for every class
+or `CLASS=N` for one class and may be repeated; `--null-case-share-target` takes the same forms.
+Pass `--split` to check a split file against the queries too. See ARCHITECTURE.md section 18 for
+the schema and the rules.
 
 ## Data
 

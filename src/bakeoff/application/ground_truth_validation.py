@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from bakeoff.application.rule_violation import RuleViolation
 from bakeoff.domain.bedrock import bedrock_event_ids, shares_an_entity
@@ -45,9 +45,20 @@ RULE_SPLIT_IS_REPRODUCIBLE_FROM_SEED = "SplitIsReproducibleFromSeed"
 
 
 @dataclass(frozen=True, slots=True)
+class ClassFloor:
+    """The counts one query class must reach. The protocol's floor, unless the command line lowers
+    it for a class the corpus cannot supply; that cell is then reported as underpowered (4.4)."""
+
+    minimum_cases: int
+    minimum_null_cases: int
+    minimum_answerable_malicious_cases: int
+    null_case_share_target: float
+
+
+@dataclass(frozen=True, slots=True)
 class GroundTruthTargets:
     """What a query set must reach. Loaded from the protocol; the command line may lower the
-    counts to fixture scale, and nothing else may restate them."""
+    counts to fixture scale, for every class or for one, and nothing else may restate them."""
 
     minimum_cases_per_class: int
     minimum_null_cases_per_class: int
@@ -56,6 +67,21 @@ class GroundTruthTargets:
     minimum_hard_negatives_per_query: int
     tuning_split_seed: int
     tuning_split_share: float
+    class_floors: Mapping[QueryClass, ClassFloor] = field(default_factory=dict)
+
+    def floor_for(self, query_class: QueryClass) -> ClassFloor:
+        """A class's own floor when one was set, else the floor every class shares."""
+        return self.class_floors.get(
+            query_class,
+            ClassFloor(
+                minimum_cases=self.minimum_cases_per_class,
+                minimum_null_cases=self.minimum_null_cases_per_class,
+                minimum_answerable_malicious_cases=(
+                    self.minimum_answerable_malicious_cases_per_class
+                ),
+                null_case_share_target=self.null_case_share_target,
+            ),
+        )
 
     @classmethod
     def from_protocol(cls, protocol: ProtocolConstants) -> GroundTruthTargets:
@@ -388,37 +414,38 @@ def _class_violations(
             for query in seeds
         )
         name = query_class.value
-        if len(seeds) < targets.minimum_cases_per_class:
+        floor = targets.floor_for(query_class)
+        if len(seeds) < floor.minimum_cases:
             violations.append(
                 RuleViolation(
                     RULE_CLASS_MEETS_MINIMUM_CASE_COUNT,
-                    f"{name} holds {len(seeds)} independent seeds; the protocol needs "
-                    f"{targets.minimum_cases_per_class}",
+                    f"{name} holds {len(seeds)} independent seeds; the floor is "
+                    f"{floor.minimum_cases}",
                 )
             )
-        if null_count < targets.minimum_null_cases_per_class:
+        if null_count < floor.minimum_null_cases:
             violations.append(
                 RuleViolation(
                     RULE_CLASS_MEETS_MINIMUM_NULL_CASES,
-                    f"{name} holds {null_count} null cases; the protocol needs "
-                    f"{targets.minimum_null_cases_per_class}",
+                    f"{name} holds {null_count} null cases; the floor is "
+                    f"{floor.minimum_null_cases}",
                 )
             )
-        if seeds and null_count / len(seeds) < targets.null_case_share_target:
+        if seeds and null_count / len(seeds) < floor.null_case_share_target:
             violations.append(
                 RuleViolation(
                     RULE_CLASS_MEETS_NULL_SHARE_TARGET,
                     f"{name}: {null_count} of {len(seeds)} seeds are null "
                     f"({null_count / len(seeds):.1%}); the target is "
-                    f"{targets.null_case_share_target:.0%}",
+                    f"{floor.null_case_share_target:.0%}",
                 )
             )
-        if malicious_count < targets.minimum_answerable_malicious_cases_per_class:
+        if malicious_count < floor.minimum_answerable_malicious_cases:
             violations.append(
                 RuleViolation(
                     RULE_CLASS_MEETS_MINIMUM_ANSWERABLE_MALICIOUS,
-                    f"{name} holds {malicious_count} answerable malicious cases; the protocol "
-                    f"needs {targets.minimum_answerable_malicious_cases_per_class}",
+                    f"{name} holds {malicious_count} answerable malicious cases; the floor is "
+                    f"{floor.minimum_answerable_malicious_cases}",
                 )
             )
     return violations

@@ -107,6 +107,65 @@ def test_validation_fails_the_protocol_counts_a_fixture_cannot_meet(
     assert "validation failed" in printed
 
 
+def test_one_class_may_be_held_to_its_own_floor(
+    fixture_root: Path,
+    store_root: Path,
+    queries_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The fixture's PRECEDENT has one seed. Two per class fails it; PRECEDENT=1 spares it, and the
+    other classes stay held to two."""
+    assert build(fixture_root, store_root, queries_path) == 0
+    capsys.readouterr()
+    shared_floor = [
+        "--minimum-cases-per-class",
+        "2",
+        "--minimum-null-cases-per-class",
+        "1",
+        "--minimum-answerable-malicious-cases-per-class",
+        "0",
+    ]
+
+    assert validate(fixture_root, store_root, queries_path, *shared_floor) == 1
+    printed = capsys.readouterr().out
+    assert "ClassMeetsMinimumCaseCount: PRECEDENT holds 1" in printed
+    assert "ClassMeetsMinimumCaseCount: CHAIN" not in printed
+
+    assert (
+        validate(
+            fixture_root,
+            store_root,
+            queries_path,
+            *shared_floor,
+            "--minimum-cases-per-class",
+            "PRECEDENT=1",
+            "--null-case-share-target",
+            "CHAIN=0",
+        )
+        == 0
+    )
+
+
+def test_a_floor_for_an_unknown_class_or_a_malformed_value_is_refused(
+    fixture_root: Path,
+    store_root: Path,
+    queries_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert build(fixture_root, store_root, queries_path) == 0
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as refused:
+        validate(fixture_root, store_root, queries_path, "--minimum-cases-per-class", "TRIAGE=1")
+    assert refused.value.code == 2
+    assert "names no query class" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as refused:
+        validate(fixture_root, store_root, queries_path, "--minimum-cases-per-class", "many")
+    assert refused.value.code == 2
+    assert "takes N or CLASS=N" in capsys.readouterr().err
+
+
 def test_a_query_that_expects_an_answer_but_finds_none_is_rejected_by_name(
     fixture_root: Path,
     store_root: Path,
