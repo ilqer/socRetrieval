@@ -14,8 +14,12 @@ and nothing else. What runs is the statement the parser judged, not the text it 
 
 What A5 hands over is what its `finish` query returns, in its order, cut to the depth asked for,
 and only events the rung holds: a query can make up an `event_id`, and a made-up one is not
-retrieved. An agent that spends the whole budget hands over what its last query with an
-`event_id` column returned. Each output is small, but every one stays in the conversation, so the
+retrieved. A `finish` that returns no rows hands over nothing only when the agent repeats it. The
+first time, the agent is told the query found nothing, the call is spent and the loop goes on: a
+filter that matches no row is far more often a wrong guess at a value than the answer, and ending
+there left the verdict with no evidence at all. An agent that spends the whole budget hands over
+what its last query to return event ids returned; one that found nothing is no reason to forget
+what an earlier one found. Each output is small, but every one stays in the conversation, so the
 loop also stops, as if the budget had run out, before a call would not fit the model's window.
 """
 
@@ -70,6 +74,10 @@ _EXECUTION_RETURNS = re.compile(r"count_plus_first_(\d+)_rows")
 _NOTHING_HANDED_OVER = (
     "Nothing was handed over: finish needs one SELECT that runs and returns the "
     f"{EVENT_ID_COLUMN} column."
+)
+_NO_ROWS_HANDED_OVER = (
+    "Nothing was handed over: the query returned no rows. To hand over no events, call finish "
+    "with the same SELECT again."
 )
 
 TOOLS = (
@@ -179,6 +187,7 @@ class TextToQueryArm:
         statements: list[str] = []
         turns: list[AgentTurn] = []
         last_event_ids: tuple[str, ...] = ()
+        finishes_that_found_nothing: set[str] = set()
         has_run_out_of_window = False
         while len(turns) < self._call_budget:
             transcript = AgentTranscript(
@@ -194,12 +203,17 @@ class TextToQueryArm:
             sql = call.arguments.get("sql", "")
             statements.append(sql)
             output, event_ids = self._run(connection, sql)
-            if event_ids is not None:
-                last_event_ids = event_ids
-                if call.tool_name == FINISH_TOOL:
+            if call.tool_name == FINISH_TOOL:
+                if event_ids is None:
+                    output = f"{output}\n{_NOTHING_HANDED_OVER}"
+                elif event_ids or sql in finishes_that_found_nothing:
+                    last_event_ids = event_ids
                     break
-            elif call.tool_name == FINISH_TOOL:
-                output = f"{output}\n{_NOTHING_HANDED_OVER}"
+                else:
+                    finishes_that_found_nothing.add(sql)
+                    output = f"{output}\n{_NO_ROWS_HANDED_OVER}"
+            elif event_ids:
+                last_event_ids = event_ids
             turns.append(AgentTurn(call, output))
         self.statements_by_query_id[query.query_id] = tuple(statements)
         self.turns_by_query_id[query.query_id] = tuple(turns)

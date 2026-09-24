@@ -78,6 +78,9 @@ SLICE = CorpusSlice(
 )
 QUERY = replace(make_query("PL-1"), text="when did bpotter use the vpn")
 EVERY_EVENT_BY_TIME = "SELECT event_id FROM events ORDER BY timestamp_utc"
+BPOTTER_EVENTS = "SELECT event_id FROM events WHERE user_name = 'bpotter' ORDER BY 1"
+MBROWN_EVENTS = "SELECT event_id FROM events WHERE user_name = 'mbrown'"
+NOBODY_EVENTS = "SELECT event_id FROM events WHERE user_name = 'nobody'"
 OPTIONS: Mapping[str, ProtocolValue] = {
     "agent_model": "fake-agent",
     "agent_prompt": AGENT_PROMPT_ID,
@@ -365,6 +368,49 @@ def test_a_finish_that_hands_over_nothing_spends_a_call_and_the_loop_goes_on(
         "column."
     )
     assert agent.transcripts[1].calls_left == agent.transcripts[0].calls_left - 1
+    assert result.ranked_event_ids == ("e1", "e3")
+
+
+def test_a_finish_that_returns_no_rows_is_told_so_and_the_loop_goes_on(
+    protocol: ProtocolConstants,
+) -> None:
+    """A filter matching no row is far more often a wrong guess at a value than the answer, and
+    ending the loop there handed the verdict nothing, with what run_sql had found forgotten."""
+    agent = FakeAgentModel([run_sql(BPOTTER_EVENTS), finish(NOBODY_EVENTS), finish(MBROWN_EVENTS)])
+    arm = indexed_arm(protocol, agent)
+
+    result = arm.retrieve(QUERY, depth=10)
+
+    found_nothing = arm.turns_by_query_id["PL-1"][1]
+    assert found_nothing.tool_output == (
+        "Row count: 0.\nNothing was handed over: the query returned no rows. To hand over no "
+        "events, call finish with the same SELECT again."
+    )
+    assert len(agent.transcripts) == 3
+    assert result.ranked_event_ids == ("e5",)
+
+
+def test_a_finish_repeated_after_it_returned_no_rows_hands_over_nothing(
+    protocol: ProtocolConstants,
+) -> None:
+    """The agent was told the query finds nothing and chose it again: that is its answer, and on
+    a null query it is the right one."""
+    agent = FakeAgentModel([run_sql(BPOTTER_EVENTS), finish(NOBODY_EVENTS), finish(NOBODY_EVENTS)])
+
+    result = indexed_arm(protocol, agent).retrieve(QUERY, depth=10)
+
+    assert len(agent.transcripts) == 3
+    assert result.ranked_event_ids == ()
+
+
+def test_a_query_that_finds_nothing_does_not_replace_what_an_earlier_one_found(
+    protocol: ProtocolConstants,
+) -> None:
+    # Once the script runs out the fake keeps calling finish with no SQL, spending the budget.
+    agent = FakeAgentModel([run_sql(BPOTTER_EVENTS), run_sql(NOBODY_EVENTS), finish(NOBODY_EVENTS)])
+
+    result = indexed_arm(protocol, agent).retrieve(QUERY, depth=10)
+
     assert result.ranked_event_ids == ("e1", "e3")
 
 
