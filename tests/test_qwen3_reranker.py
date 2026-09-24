@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 
 import pytest
 
+from bakeoff.adapters.in_memory_event_store import InMemoryEventStore
 from bakeoff.adapters.qwen3_reranker import (
     FRAME_PREFIX,
     FRAME_SUFFIX,
@@ -27,9 +28,16 @@ from bakeoff.adapters.qwen3_reranker import (
 from bakeoff.adapters.sentence_transformers_models import ENCODE_BATCH_PADDED_TOKENS
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.retrieval import IndexedDocument, ScoredDocument
+from bakeoff.entrypoints import compose
+from bakeoff.entrypoints.compose import (
+    ENCODE_BATCH_PADDED_TOKENS_VARIABLE,
+    Composition,
+    arm_dependencies,
+)
 
 MODEL_ID = "Qwen/Qwen3-Reranker-0.6B"
 QUERY = "Which account did www-data switch to with su?"
+EIGHT_LONG_CANDIDATES = tuple(IndexedDocument(f"d{letter}", letter * 3000) for letter in "abcdefgh")
 
 
 class CharacterModel:
@@ -168,6 +176,57 @@ def test_batches_hold_no_more_padded_tokens_than_the_embedding_path() -> None:
     )
     assert sum(len(batch) for batch in model.batches) == len(candidates)
     assert sorted(hit.document_id for hit in ranked) == [item.document_id for item in candidates]
+
+
+def reranked_under(budget: int) -> tuple[tuple[ScoredDocument, ...], list[int]]:
+    """The eight long candidates ranked under a batch budget, and the size of each batch."""
+    model = CharacterModel(
+        {candidate.text: float(place) for place, candidate in enumerate(EIGHT_LONG_CANDIDATES)}
+    )
+    reranker = Qwen3Reranker(
+        MODEL_ID, load_model=lambda _model_id: model, encode_batch_padded_tokens=budget
+    )
+    ranked = reranker.rerank(QUERY, EIGHT_LONG_CANDIDATES, depth=len(EIGHT_LONG_CANDIDATES))
+    return ranked, [len(batch) for batch in model.batches]
+
+
+def test_a_lower_budget_makes_smaller_batches_and_the_same_ranking() -> None:
+    """About 3,400 tokens each: all eight share one batch at the default budget, two at 8,192."""
+    default_ranking, default_batch_sizes = reranked_under(ENCODE_BATCH_PADDED_TOKENS)
+    lowered_ranking, lowered_batch_sizes = reranked_under(8192)
+
+    assert default_batch_sizes == [8]
+    assert lowered_batch_sizes == [2, 2, 2, 2]
+    assert lowered_ranking == default_ranking
+
+
+def test_the_budget_the_environment_sets_reaches_the_reranker(
+    composition: Composition, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = CharacterModel()
+
+    class CharacterModelReranker(Qwen3Reranker):
+        def __init__(self, model_id: str, encode_batch_padded_tokens: int) -> None:
+            super().__init__(
+                model_id,
+                load_model=lambda _model_id: model,
+                encode_batch_padded_tokens=encode_batch_padded_tokens,
+            )
+
+    monkeypatch.setattr(compose, "Qwen3Reranker", CharacterModelReranker)
+    monkeypatch.setenv(ENCODE_BATCH_PADDED_TOKENS_VARIABLE, "8192")
+    reranker = arm_dependencies(composition, InMemoryEventStore()).new_reranker(
+        {"rerank_model": MODEL_ID}
+    )
+
+    reranker.rerank(QUERY, EIGHT_LONG_CANDIDATES, depth=8)
+
+    assert [len(batch) for batch in model.batches] == [2, 2, 2, 2]
+
+
+def test_a_reranker_refuses_an_empty_budget() -> None:
+    with pytest.raises(InvalidConfigurationError, match="at least one padded token"):
+        Qwen3Reranker(MODEL_ID, load_model=refuse_to_load, encode_batch_padded_tokens=0)
 
 
 def test_no_candidates_is_an_empty_ranking_and_loads_nothing() -> None:
