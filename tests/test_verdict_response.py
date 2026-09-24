@@ -39,6 +39,70 @@ def test_a_reasoning_block_and_a_code_fence_are_removed_before_reading() -> None
     assert read_verdict(VerdictResponse("PL-1", text)).has_abstained is False
 
 
+@pytest.mark.parametrize(
+    ("cited", "answered"),
+    [
+        ("[fox/vpn/openvpn.log:12]", "[192.168.130.77]"),
+        (' "[fox/vpn/openvpn.log:12]" ', '"192.168.130.77"'),
+        ("'fox/vpn/openvpn.log:12'", " 192.168.130.77 "),
+        ("`[ fox/vpn/openvpn.log:12 ]`", "'[192.168.130.77]'"),
+    ],
+)
+def test_an_id_or_value_copied_with_its_brackets_or_quotes_is_read_without_them(
+    cited: str, answered: str
+) -> None:
+    verdict = read_verdict(
+        VerdictResponse(
+            "PL-1", json.dumps(REPLY | {"cited_event_ids": [cited], "answer_set": [answered]})
+        )
+    )
+
+    assert verdict.cited_event_ids == ("fox/vpn/openvpn.log:12",)
+    assert verdict.answer_set == ("192.168.130.77",)
+
+
+@pytest.mark.parametrize(
+    ("listed", "read_as"),
+    [("[[fox/vpn/openvpn.log:12]]", "[fox/vpn/openvpn.log:12]"), ("[::1]:8080", "[::1]:8080")],
+)
+def test_only_one_outer_pair_of_brackets_is_removed(listed: str, read_as: str) -> None:
+    verdict = read_verdict(VerdictResponse("PL-1", json.dumps(REPLY | {"answer_set": [listed]})))
+
+    assert verdict.answer_set == (read_as,)
+
+
+def test_a_reply_cut_off_inside_its_reasoning_is_refused_despite_a_draft_there() -> None:
+    text = f"<think>a first draft: {json.dumps(REPLY)} but the address may be wrong, so"
+
+    with pytest.raises(VerdictSchemaViolationError, match="never closes"):
+        read(text)
+
+
+def test_a_reasoning_block_opened_again_after_a_closed_one_is_refused() -> None:
+    text = f"<think>first</think>{json.dumps(REPLY)}<think>on second thought"
+
+    with pytest.raises(VerdictSchemaViolationError, match="PL-1: the reply opens a reasoning"):
+        read(text)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"answer_set": ["192.168.130.77"], "cited_event_ids": []},
+        {"answer_set": [], "cited_event_ids": ["fox/vpn/openvpn.log:12"]},
+    ],
+)
+def test_an_abstention_that_still_answers_is_refused(answer: dict[str, object]) -> None:
+    with pytest.raises(VerdictSchemaViolationError, match="PL-1: the reply abstains yet answers"):
+        read(json.dumps(REPLY | answer | {"has_abstained": True}))
+
+
+def test_an_abstention_with_no_answer_is_read() -> None:
+    reply = REPLY | {"answer_set": [], "cited_event_ids": [], "has_abstained": True}
+
+    assert read_verdict(VerdictResponse("PL-1", json.dumps(reply))).has_abstained is True
+
+
 def test_an_integer_confidence_is_a_number() -> None:
     verdict = read_verdict(VerdictResponse("PL-1", json.dumps(REPLY | {"confidence": 1})))
 

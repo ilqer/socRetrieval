@@ -48,11 +48,19 @@ class CompletionServer:
     def __init__(self) -> None:
         self.completion: Mapping[str, object] = {
             "model": "qwen3-8b",
-            "choices": [{"message": {"role": "assistant", "content": REPLY}}],
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": REPLY},
+                    "finish_reason": "stop",
+                }
+            ],
             "usage": {"prompt_tokens": 321, "completion_tokens": 45},
         }
         self.requests: list[dict[str, object]] = []
         self.status = 200
+        self.raw_response: bytes | None = None
+        """Written in place of an answer before the connection is closed, when set: a server
+        that dies partway through replying."""
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -61,6 +69,9 @@ class CompletionServer:
                 server.requests.append(
                     {"path": self.path, "body": json.loads(self.rfile.read(length))}
                 )
+                if server.raw_response is not None:
+                    self.wfile.write(server.raw_response)
+                    return
                 body = json.dumps(server.completion).encode("utf-8")
                 self.send_response(server.status)
                 self.send_header("Content-Type", "application/json")
@@ -163,6 +174,61 @@ def test_a_server_that_answers_with_an_error_is_named(
 
     with pytest.raises(GeneratorUnavailableError, match="503"):
         local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+
+@pytest.mark.parametrize(
+    ("raw_response", "failure"),
+    [
+        (b"", "RemoteDisconnected"),
+        (
+            b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n"
+            b'{"choices": [',
+            "IncompleteRead(13 bytes read, 187 more expected)",
+        ),
+        (b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n\xff\xfe", "UnicodeDecodeError"),
+    ],
+    ids=["closed before answering", "closed mid-body", "body not utf-8"],
+)
+def test_a_server_that_breaks_off_its_reply_is_named_as_unavailable(
+    completion_server: CompletionServer, raw_response: bytes, failure: str
+) -> None:
+    completion_server.raw_response = raw_response
+
+    with pytest.raises(GeneratorUnavailableError) as raised:
+        local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert str(raised.value).startswith(f"{completion_server.url}: no completion (")
+    assert failure in str(raised.value)
+
+
+def test_a_reply_cut_off_at_the_output_cap_is_refused_rather_than_read(
+    completion_server: CompletionServer,
+) -> None:
+    """The content here would read as a verdict: only the reason the server stopped refuses it."""
+    completion_server.completion = {
+        "choices": [
+            {"message": {"role": "assistant", "content": REPLY}, "finish_reason": "length"}
+        ],
+        "usage": {"prompt_tokens": 321, "completion_tokens": 4000},
+    }
+
+    with pytest.raises(
+        VerdictSchemaViolationError, match="PL-1: the server ended the reply for 'length'"
+    ):
+        local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+
+def test_a_server_that_does_not_say_why_it_stopped_is_still_read(
+    completion_server: CompletionServer,
+) -> None:
+    completion_server.completion = {
+        "choices": [{"message": {"role": "assistant", "content": REPLY}}],
+        "usage": {"prompt_tokens": 321, "completion_tokens": 45},
+    }
+
+    result = local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    assert result.verdict.has_abstained is True
 
 
 def test_a_reply_off_the_schema_from_the_server_is_refused(

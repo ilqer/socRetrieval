@@ -50,10 +50,38 @@ def test_the_evidence_is_shown_in_the_order_given_with_its_ids_in_brackets() -> 
     assert "Question: question PL-1" in prompt.user_text
 
 
+def test_an_id_is_cited_without_the_brackets_it_is_shown_in() -> None:
+    prompt = build_prompt(make_query("PL-1"), EVIDENCE, VOCABULARY)
+
+    assert "the text inside the square brackets" in prompt.system_text
+    assert "written without the brackets" in prompt.system_text
+
+
+def test_an_abstention_is_told_to_leave_both_the_answer_and_the_citations_empty() -> None:
+    prompt = build_prompt(make_query("PL-1"), EVIDENCE, VOCABULARY)
+
+    assert "leave answer_set and cited_event_ids empty" in prompt.system_text
+
+
 def test_a_chain_is_answered_in_the_corpus_step_names() -> None:
     prompt = build_prompt(make_query("CH-1", QueryClass.CHAIN), EVIDENCE, VOCABULARY)
 
-    assert "named only from this list: dirb, wpscan" in prompt.user_text
+    assert "named only from this list (alphabetical): dirb, wpscan" in prompt.user_text
+
+
+def test_the_step_and_run_names_are_listed_alphabetically_not_in_attack_order() -> None:
+    """The loader's order is roughly the attack's, which is the order a chain is scored on."""
+    in_attack_order = AnswerVocabulary(
+        run_noun="testbed",
+        run_ids=("santos", "fox", "harrison"),
+        step_labels=("scan", "dirb", "wpscan", "cracking"),
+    )
+
+    chain = build_prompt(make_query("CH-1", QueryClass.CHAIN), EVIDENCE, in_attack_order)
+    precedent = build_prompt(make_query("PR-1", QueryClass.PRECEDENT), EVIDENCE, in_attack_order)
+
+    assert "cracking, dirb, scan, wpscan." in chain.user_text
+    assert "fox, harrison, santos." in precedent.user_text
 
 
 def test_a_precedent_is_answered_in_the_corpus_run_names() -> None:
@@ -98,3 +126,18 @@ def test_a_capped_event_never_exceeds_the_cap(cap: int) -> None:
     capped = cap_text_to_tokens("one two three four five six seven eight nine", cap, count_words)
 
     assert count_words(capped) <= max(cap, count_words(TRUNCATION_MARKER))
+
+
+@pytest.mark.parametrize(
+    "text", ["abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz and more words"]
+)
+def test_a_first_word_longer_than_the_cap_is_cut_inside_rather_than_dropped(text: str) -> None:
+    # counted in characters, cap twenty: the twelve-character marker leaves room for eight
+    capped = cap_text_to_tokens(text, 20, len)
+
+    assert capped == "abcdefgh" + TRUNCATION_MARKER
+    assert len(capped) == 20
+
+
+def test_a_cap_smaller_than_the_marker_leaves_the_marker_alone() -> None:
+    assert cap_text_to_tokens("abcdefghijklmnopqrstuvwxyz", 5, len) == TRUNCATION_MARKER
