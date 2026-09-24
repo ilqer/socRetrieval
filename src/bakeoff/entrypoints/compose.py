@@ -35,6 +35,7 @@ from bakeoff.adapters.no_op_template_miner import NoOpTemplateMiner
 from bakeoff.adapters.numpy_vector_index import NumpyVectorIndex
 from bakeoff.adapters.openai_compatible_chat import LocalServerOptions
 from bakeoff.adapters.protocol_file import load_protocol_constants
+from bakeoff.adapters.qwen3_reranker import Qwen3Reranker
 from bakeoff.adapters.sentence_transformers_models import (
     CrossEncoderReranker,
     SentenceTransformerEmbeddingModel,
@@ -73,6 +74,7 @@ GENERATOR_CHOICES = (LOCAL_SERVER, MANUAL_TRANSCRIPT)
 LOCAL_SERVER_URL_VARIABLE = "BAKEOFF_LOCAL_SERVER_URL"
 DEFAULT_LOCAL_SERVER_URL = "http://127.0.0.1:8080"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 600.0
+QWEN3_RERANKER_FAMILY = "Qwen3-Reranker"
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +100,7 @@ def register_every_arm() -> None:
         long_context_arm,
         oracle_arm,
         shortcut_arms,
+        text_to_query_arm,
     )
 
 
@@ -196,10 +199,12 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
         return embedding_model_by_id[chosen]
 
     def new_reranker(options: Mapping[str, ProtocolValue]) -> Reranker:
-        protocol = composition.protocol
-        return CrossEncoderReranker(
-            model_id=str(options.get("rerank_model", protocol.require_text("rerank.model")))
-        )
+        """Qwen3-Reranker scores with a causal model's yes/no logits and has its own adapter;
+        every other reranker the sweep names is a sentence-transformers cross-encoder."""
+        chosen = str(options.get("rerank_model", composition.protocol.require_text("rerank.model")))
+        if QWEN3_RERANKER_FAMILY in chosen:
+            return Qwen3Reranker(model_id=chosen)
+        return CrossEncoderReranker(model_id=chosen)
 
     def new_token_counter(options: Mapping[str, ProtocolValue]) -> TokenCounter:
         """The generator's own tokeniser, named by the run rather than by a constant.

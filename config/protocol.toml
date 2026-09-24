@@ -421,9 +421,9 @@ status = "frozen"
 source = "§3 r34 · P3 condition. Log the token count; fall back to a template table otherwise. 8B degrades by 85k [2412.15605]; closed models hold to 128k [2509.21865]; long context wins at ~248k [2606.20898]"
 
 [arms.a5_text_to_query]
-value = { schema_tool_sample_rows = 3, value_probe = "SELECT DISTINCT col ... ILIKE '%term%'", execution_returns = "count_plus_first_3_rows", log_every_query = true, call_budget = 80, value_probe_limit = 20 }
+value = { schema_tool_sample_rows = 3, value_probe = "SELECT DISTINCT col ... ILIKE '%term%'", execution_returns = "count_plus_first_3_rows", log_every_query = true, call_budget = 80, value_probe_limit = 20, query_timeout_seconds = 60, query_memory_limit = "4GB", result_row_limit = 100000 }
 status = "frozen"
-source = "§3 r37 · the only agentic text-to-SQL evidence: 1.51 SQL calls per query at 91.4% [2510.25997]. call_budget and value_probe_limit added 2026-09-24 [our inference]: the budget is A6's, so neither agent has more calls than the other, and a probe shows at most 20 distinct values"
+source = "§3 r37 · the only agentic text-to-SQL evidence: 1.51 SQL calls per query at 91.4% [2510.25997]. call_budget and value_probe_limit added 2026-09-24 [our inference]: the budget is A6's, so neither agent has more calls than the other, and a probe shows at most 20 distinct values. query_timeout_seconds, query_memory_limit and result_row_limit added 2026-09-24 [our inference]: a guard, not a knob; the agent's SQL is stopped at a minute, at 4 GB, and at one 100k rung's worth of rows, so a cross join cannot take the box down"
 
 [arms.a6_agent]
 value = { forced_first_call = "bm25_search(raw_question)", results_per_call = 5, call_budget = 80, tool_output_delivery = "inline_in_context" }
