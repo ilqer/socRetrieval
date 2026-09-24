@@ -102,3 +102,8 @@ class AwaitingManualResponseError(BakeoffError):
 
 class GeneratorUnavailableError(BakeoffError):
     """The generator could not be reached, or replied with something other than a completion."""
+
+
+class MalformedTranscriptError(BakeoffError):
+    """A pasted responses file is not a JSON object of reply texts. A fault of the paste, not of
+    the model: scored as the model's unreadable reply, it would mark each case of a batch a miss."""

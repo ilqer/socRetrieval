@@ -5,7 +5,9 @@ tuning split and prints what it chose; `--report` reads the reporting split, and
 configurations selection already closed on. Running the second without the first is not possible,
 which is the point: the reporting split is touched once, by the winner, after selection is closed.
 `--selection` reads a closed selection a previous run printed and reports it again, for the same
-winners only (`closed_selection_file`).
+winners only (`closed_selection_file`), and only if it was closed on this corpus, this plan and
+this split; `--json` prints the digests that say so. A selection printed before those digests
+existed is read only with `--allow-unpinned-selection`, which stderr records.
 
 Every configuration measured, on either split, is written to `<run_id>.progress.jsonl` beside the
 run and narrated on stderr as it finishes, so a sweep that dies keeps what it measured. Stdout
@@ -15,11 +17,14 @@ stays the selection alone, which `--json` callers parse.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
-from bakeoff.adapters.closed_selection_file import read_closed_selection
+from bakeoff.adapters.closed_selection_file import (
+    SelectionPin,
+    pin_selection,
+    render_closed_selection,
+)
 from bakeoff.adapters.parquet_result_sink import ParquetResultSink
 from bakeoff.adapters.query_split_file import read_query_split
 from bakeoff.adapters.sweep_plan_file import read_sweep_plan
@@ -37,7 +42,11 @@ from bakeoff.entrypoints.corpus_commands import (
     stored_slices,
 )
 from bakeoff.entrypoints.run_outputs import run_manifest_of, runs_root_of
-from bakeoff.entrypoints.verdict_commands import register_verdict_command
+from bakeoff.entrypoints.verdict_commands import (
+    add_unpinned_selection_argument,
+    read_selection_argument,
+    register_verdict_command,
+)
 
 
 def register_sweep_commands(
@@ -67,6 +76,7 @@ def register_sweep_commands(
         help="report the closed selection a previous `--json` run printed, instead of selecting "
         "again; needs --report",
     )
+    add_unpinned_selection_argument(sweep)
     sweep.add_argument("--runs-root", type=Path, default=None, help="default: <data-root>/runs")
     sweep.add_argument("--json", action="store_true", help="emit machine-readable output")
     sweep.set_defaults(run=_sweep)
@@ -75,6 +85,7 @@ def register_sweep_commands(
 
 def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
     plan = read_sweep_plan(arguments.plan)
+    pin = pin_selection(plan.corpus_id, arguments.plan, arguments.split)
     if arguments.selection is not None and not arguments.report:
         raise InvalidConfigurationError(
             "--selection reports a closed selection again, so it needs --report; to select, "
@@ -109,44 +120,44 @@ def _sweep(composition: Composition, arguments: argparse.Namespace) -> int:
         )
     )
 
-    selection = (
-        sweep.select(plan)
-        if arguments.selection is None
-        else read_closed_selection(arguments.selection, plan.corpus_id)
-    )
+    printed_pin: SelectionPin | None
+    if arguments.selection is None:
+        selection, printed_pin = sweep.select(plan), pin
+    else:
+        selection, printed_pin = read_selection_argument(
+            arguments.selection,
+            pin,
+            is_plan_compared=True,
+            is_unpinned_allowed=arguments.allow_unpinned_selection,
+        )
     if arguments.report:
         sweep.report(plan, selection)
-    _print_selection(selection, plan, reported=arguments.report, as_json=arguments.json)
+    _print_selection(
+        selection, plan, printed_pin, reported=arguments.report, as_json=arguments.json
+    )
     return 0
 
 
 def _print_selection(
-    selection: ClosedSelection, plan: SweepPlan, *, reported: bool, as_json: bool
+    selection: ClosedSelection,
+    plan: SweepPlan,
+    pin: SelectionPin | None,
+    *,
+    reported: bool,
+    as_json: bool,
 ) -> None:
-    chosen = [
-        {
-            "arm_id": configuration.arm_id,
-            "rung_size": configuration.rung_size,
-            "query_class": configuration.query_class.value,
-            "options": dict(configuration.options),
-            "selection_metric": configuration.selection_metric,
-            "selection_score": configuration.selection_score,
-            "swept_configuration_count": configuration.swept_configuration_count,
-        }
-        for configuration in selection.chosen
-    ]
     if as_json:
-        print(json.dumps({"reported": reported, "selected": chosen}, indent=2, sort_keys=True))
+        print(render_closed_selection(selection, pin, reported=reported))
         return
 
     print(f"{plan.corpus_id}: selected on the tuning split")
-    for configuration in chosen:
+    for configuration in selection.chosen:
         print(
-            f"  {configuration['query_class']}/{configuration['rung_size']} "
-            f"{configuration['arm_id']}  {configuration['selection_metric']}="
-            f"{configuration['selection_score']:.4f}  "
-            f"of {configuration['swept_configuration_count']} tried  "
-            f"{configuration['options']}"
+            f"  {configuration.query_class.value}/{configuration.rung_size} "
+            f"{configuration.arm_id}  {configuration.selection_metric}="
+            f"{configuration.selection_score:.4f}  "
+            f"of {configuration.swept_configuration_count} tried  "
+            f"{dict(configuration.options)}"
         )
     print(
         "reported on the reporting split"

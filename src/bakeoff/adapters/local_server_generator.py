@@ -15,7 +15,12 @@ from __future__ import annotations
 
 from typing import Final
 
-from bakeoff.adapters.openai_compatible_chat import ChatMessage, LocalServerOptions, complete_chat
+from bakeoff.adapters.openai_compatible_chat import (
+    ChatMessage,
+    LocalServerOptions,
+    complete_chat,
+    served_model_identity,
+)
 from bakeoff.adapters.verdict_response import VerdictResponse, read_verdict
 from bakeoff.application.ports import Clock
 from bakeoff.domain.errors import VerdictSchemaViolationError
@@ -40,7 +45,7 @@ class LocalServerGenerator:
 
     @property
     def model_version(self) -> str:
-        return self._options.model
+        return served_model_identity(self._options)
 
     def generate(self, query: EvaluationQuery, prompt: Prompt) -> GenerationResult:
         started_seconds = self._clock.monotonic_seconds()
@@ -68,5 +73,5 @@ class LocalServerGenerator:
             output_token_count=completion.output_token_count,
             generation_latency_ms=elapsed_ms,
             provider=PROVIDER,
-            model_version=self._options.model,
+            model_version=served_model_identity(self._options),
         )

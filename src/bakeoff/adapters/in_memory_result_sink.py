@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from bakeoff.domain.metrics import QueryOutcome, RetrievalMetrics, VerdictMetrics
+from bakeoff.domain.metrics import CaseOutcome, QueryOutcome, RetrievalMetrics, VerdictMetrics
 from bakeoff.domain.result_rows import (
+    CaseOutcomeCell,
     ResultCell,
+    case_outcome_rows,
     query_outcome_rows,
     results_table_name,
     retrieval_result_row,
@@ -23,6 +25,9 @@ class InMemoryResultSink:
     def __init__(self) -> None:
         self._pending: list[tuple[str, str, Mapping[str, ResultCell]]] = []
         self._committed: dict[tuple[str, str], list[Mapping[str, ResultCell]]] = {}
+        # Apart from the rest because a per-case value may be null and no other cell may.
+        self._pending_case_rows: list[tuple[str, Mapping[str, CaseOutcomeCell]]] = []
+        self._committed_case_rows: dict[str, list[Mapping[str, CaseOutcomeCell]]] = {}
 
     def record_retrieval(
         self, run_configuration: RunConfiguration, metrics: RetrievalMetrics
@@ -51,10 +56,20 @@ class InMemoryResultSink:
         for row in query_outcome_rows(run_configuration, outcomes):
             self._pending.append((_PER_QUERY, table, row))
 
+    def record_case_outcomes(
+        self, run_configuration: RunConfiguration, outcomes: Sequence[CaseOutcome]
+    ) -> None:
+        table = results_table_name(run_configuration)
+        for row in case_outcome_rows(run_configuration, outcomes):
+            self._pending_case_rows.append((table, row))
+
     def commit(self) -> None:
         for mode, table, row in self._pending:
             self._committed.setdefault((mode, table), []).append(row)
+        for table, case_row in self._pending_case_rows:
+            self._committed_case_rows.setdefault(table, []).append(case_row)
         self._pending.clear()
+        self._pending_case_rows.clear()
 
     def rows_of(self, table: str) -> Sequence[Mapping[str, ResultCell]]:
         """Committed rows only: what was recorded and never committed was never written."""
@@ -68,6 +83,10 @@ class InMemoryResultSink:
     def query_outcome_rows_of(self, table: str) -> Sequence[Mapping[str, ResultCell]]:
         """One row per arm and query, committed only, like the means beside them."""
         return tuple(self._committed.get((_PER_QUERY, table), ()))
+
+    def case_outcome_rows_of(self, table: str) -> Sequence[Mapping[str, CaseOutcomeCell]]:
+        """One row per arm and mode-E case, committed only, like the verdict means beside them."""
+        return tuple(self._committed_case_rows.get(table, ()))
 
     @property
     def table_names(self) -> tuple[str, ...]:

@@ -20,6 +20,7 @@ from numpy.typing import NDArray
 from bakeoff.domain.agents import AgentTranscript, ToolCall
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent, TemplateAssignment
 from bakeoff.domain.metrics import (
+    CaseOutcome,
     QueryOutcome,
     RetrievalMetrics,
     ScoringRequest,
@@ -35,7 +36,7 @@ from bakeoff.domain.retrieval import (
 )
 from bakeoff.domain.run_configuration import RunConfiguration
 from bakeoff.domain.sweep_plan import MeasuredConfiguration
-from bakeoff.domain.verdict_scoring import AnsweredCase
+from bakeoff.domain.verdict_scoring import AnsweredCase, GeneratedCase
 from bakeoff.domain.verdicts import GenerationResult, TokenPrices
 
 type FloatVector = NDArray[np.float32]
@@ -282,6 +283,13 @@ class ResultSink(Protocol):
         """What each query scored, beside the means; the paired tests read these."""
         ...
 
+    def record_case_outcomes(
+        self, run_configuration: RunConfiguration, outcomes: Sequence[CaseOutcome]
+    ) -> None:
+        """What each mode-E case scored, beside the verdict means: protocol 4.6 decides a verdict
+        cell by exact McNemar on each case's false-negative outcome, which a mean cannot give."""
+        ...
+
     def commit(self) -> None: ...
 
 
@@ -293,3 +301,14 @@ class SweepProgress(Protocol):
     """
 
     def record_measured(self, measurement: MeasuredConfiguration) -> None: ...
+
+
+class GenerationTrail(Protocol):
+    """Each mode-E case the moment its reply is read. Durable in production, in-memory in tests.
+
+    Not the verdict table, which commits whole or not at all: this is what a run keeps when the
+    generator goes away hours in, every case it already paid for, and what a rerun is handed back
+    (`run verdicts --resume-from`) so those cases are not generated a second time.
+    """
+
+    def record_generated(self, case: GeneratedCase) -> None: ...

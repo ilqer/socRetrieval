@@ -13,11 +13,11 @@ query_classes = ["POINT_LOOKUP", "PRECEDENT"]
 [[arms]]
 arm_id = "a5_text_to_query"
 options = [
-  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
+  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", agent_reasoning_effort = "none", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
 ]
 
 [[arms]]
 arm_id = "a6_agent_bm25"
 options = [
-  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
+  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", agent_reasoning_effort = "none", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
 ]

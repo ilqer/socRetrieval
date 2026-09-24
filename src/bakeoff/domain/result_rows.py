@@ -8,8 +8,10 @@ from the query class, and a table holds exactly one class, so every row in a fil
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Final
 
 from bakeoff.domain.metrics import (
+    CaseOutcome,
     ChainRetrievalMetrics,
     ChainVerdictMetrics,
     PointLookupRetrievalMetrics,
@@ -18,9 +20,36 @@ from bakeoff.domain.metrics import (
     RetrievalMetrics,
     VerdictMetrics,
 )
+from bakeoff.domain.queries import QueryClass
 from bakeoff.domain.run_configuration import RunConfiguration
 
 type ResultCell = str | int | float
+type CaseOutcomeCell = ResultCell | None
+"""A per-case value may be absent: a column that cannot be true of a case is null for it."""
+
+PER_CASE_COLUMN_BY_VERDICT_COLUMN: Final[Mapping[str, str]] = {
+    "false_negative_rate": "is_false_negative",
+    "missed_as_benign_rate": "is_missed_as_benign",
+    "false_positive_rate": "is_false_positive",
+    "correct_abstention_rate": "is_correct_abstention",
+    "wrongful_abstention_rate": "is_wrongful_abstention",
+    "unreadable_reply_rate": "is_unreadable_reply",
+    "answer_set_f1": "answer_set_f1",
+    "citation_validity": "citation_validity",
+    "citation_precision": "citation_precision",
+    "citation_recall": "citation_recall",
+    "gated_correctness": "is_gated_correct",
+    "input_tokens_per_case": "input_token_count",
+    "output_tokens_per_case": "output_token_count",
+    "gpu_seconds_per_case": "gpu_seconds",
+    "step_recall": "step_recall",
+    "order_agreement_tau": "order_agreement_tau",
+}
+"""Which per-case column each verdict mean is the mean of, over the cases where it is not null.
+
+A rate and one case's outcome are named apart (`false_negative_rate`, `is_false_negative`), unlike
+mode R where a query's value carries its mean's name, so the pairing is written down once, here,
+for whatever reads the two tables together; a test holds it to both row builders."""
 
 
 def retrieval_result_row(
@@ -74,19 +103,29 @@ def verdict_result_row(
     arm. A verdict is a measurement of one arm and one model reading one prompt, and a table that
     does not say which model would let two runs of different models sit in one column.
     """
-    row: dict[str, ResultCell] = {
-        "corpus_id": run_configuration.corpus_id,
-        "query_class": run_configuration.query_class.value,
-        "rung_size": run_configuration.rung_size,
-        "arm_id": run_configuration.arm_id,
-        "config_hash": run_configuration.config_hash,
-        "generator_model_version": run_configuration.generator_model_version,
-        "prompt_template_id": run_configuration.prompt_template_id,
+    row: dict[str, ResultCell] = dict(_verdict_cell_columns(run_configuration))
+    row |= verdict_metric_columns(metrics)
+    row |= {
+        "cost_per_case": metrics.cost_per_case,
+        "p50_latency_ms": metrics.p50_latency_ms,
+        "p95_latency_ms": metrics.p95_latency_ms,
+    }
+    return row
+
+
+def verdict_metric_columns(metrics: VerdictMetrics) -> Mapping[str, float]:
+    """The verdict columns that are a mean over cases, and so have a per-case value.
+
+    Cost is left out because it is tokens times a price rather than something a case measured, and
+    the latency percentiles because a percentile is not a mean.
+    """
+    columns = {
         "false_negative_rate": metrics.false_negative_rate,
         "missed_as_benign_rate": metrics.missed_as_benign_rate,
         "false_positive_rate": metrics.false_positive_rate,
         "correct_abstention_rate": metrics.correct_abstention_rate,
         "wrongful_abstention_rate": metrics.wrongful_abstention_rate,
+        "unreadable_reply_rate": metrics.unreadable_reply_rate,
         "answer_set_f1": metrics.answer_set_f1,
         "citation_validity": metrics.citation_validity,
         "citation_precision": metrics.citation_precision,
@@ -94,16 +133,66 @@ def verdict_result_row(
         "gated_correctness": metrics.gated_correctness,
         "input_tokens_per_case": metrics.input_tokens_per_case,
         "output_tokens_per_case": metrics.output_tokens_per_case,
-        "cost_per_case": metrics.cost_per_case,
         "gpu_seconds_per_case": metrics.gpu_seconds_per_case,
-        "p50_latency_ms": metrics.p50_latency_ms,
-        "p95_latency_ms": metrics.p95_latency_ms,
     }
-    row |= _chain_verdict_columns(metrics.chain)
-    return row
+    return columns | _chain_verdict_columns(metrics.chain)
 
 
-def _chain_verdict_columns(chain: ChainVerdictMetrics | None) -> dict[str, ResultCell]:
+def case_outcome_rows(
+    run_configuration: RunConfiguration, outcomes: Sequence[CaseOutcome]
+) -> tuple[Mapping[str, CaseOutcomeCell], ...]:
+    """One row per mode-E case: the cell, the arm and the generator, the query, then its values.
+
+    A column that cannot be true of a case is null in that case's row rather than left out, so
+    every row of a table has one shape; the chain columns are absent outside CHAIN, as they are
+    from the verdict row.
+    """
+    cell = _verdict_cell_columns(run_configuration)
+    is_chain = run_configuration.query_class is QueryClass.CHAIN
+    return tuple(cell | _case_columns(outcome, is_chain=is_chain) for outcome in outcomes)
+
+
+def _case_columns(outcome: CaseOutcome, *, is_chain: bool) -> dict[str, CaseOutcomeCell]:
+    columns: dict[str, CaseOutcomeCell] = {
+        "query_id": outcome.query_id,
+        "is_false_negative": outcome.is_false_negative,
+        "is_missed_as_benign": outcome.is_missed_as_benign,
+        "is_false_positive": outcome.is_false_positive,
+        "has_abstained": outcome.has_abstained,
+        "is_correct_abstention": outcome.is_correct_abstention,
+        "is_wrongful_abstention": outcome.is_wrongful_abstention,
+        "is_unreadable_reply": outcome.is_unreadable_reply,
+        "answer_set_f1": outcome.answer_set_f1,
+        "citation_validity": outcome.citation_validity,
+        "citation_precision": outcome.citation_precision,
+        "citation_recall": outcome.citation_recall,
+        "is_gated_correct": outcome.is_gated_correct,
+        "input_token_count": outcome.input_token_count,
+        "output_token_count": outcome.output_token_count,
+        "gpu_seconds": outcome.gpu_seconds,
+    }
+    if is_chain:
+        columns |= {
+            "step_recall": outcome.step_recall,
+            "order_agreement_tau": outcome.order_agreement_tau,
+        }
+    return columns
+
+
+def _verdict_cell_columns(run_configuration: RunConfiguration) -> dict[str, ResultCell]:
+    """What a verdict was measured on: the cell, the arm, the configuration and the generator."""
+    return {
+        "corpus_id": run_configuration.corpus_id,
+        "query_class": run_configuration.query_class.value,
+        "rung_size": run_configuration.rung_size,
+        "arm_id": run_configuration.arm_id,
+        "config_hash": run_configuration.config_hash,
+        "generator_model_version": run_configuration.generator_model_version,
+        "prompt_template_id": run_configuration.prompt_template_id,
+    }
+
+
+def _chain_verdict_columns(chain: ChainVerdictMetrics | None) -> dict[str, float]:
     """Absent rather than null on the other two classes: a table holds one class, so a column
     every row of it leaves empty is a column that class does not have."""
     if chain is None:

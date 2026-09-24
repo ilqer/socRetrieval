@@ -1,11 +1,21 @@
 """`bakeoff run verdicts`: mode E for the configurations a mode-R selection closed on.
 
 Reads the same closed selection file `run sweep --json` prints, so mode E measures the winners the
-retrieval tables report and no other configuration. An arm whose plan offers one configuration
-(A0, A5, A6) has nothing to select and needs no selection entry. The generator is a local server
-or a manual transcript (ARCHITECTURE 6.2). A manual run that is still waiting for replies exits 3
-and says where the prompts are; that is not a failure, and nothing is committed until every case
-has one.
+retrieval tables report and no other configuration, and refuses one closed on another corpus or
+split, or on another plan when this plan's arms were selected in mode R (`closed_selection_file`).
+Only an arm the protocol names as having no ranked list (A0, A5, A6) runs without a selection
+entry. The generator is a local server or a manual transcript (ARCHITECTURE 6.2). A manual run
+that is still waiting for replies exits 3 and says where the prompts are; that is not a failure,
+and nothing is committed until every case has one.
+
+`--query-classes` narrows the plan's classes and never widens them (a command-line flag, last in
+the resolution order of ARCHITECTURE 7): a class none of whose cells can be scored, CHAIN on
+AIT-LDS, is left out by name rather than by editing the plan the selection was pinned to.
+
+Every case answered is written to `<run_id>.progress.jsonl` beside the run and narrated on stderr
+(`generation_trail_file`). A run the server walked out on says so and names its trail;
+`--resume-from <trail>` then answers every case whose configuration and prompt are unchanged from
+it, and asks the generator only for the rest. Stdout stays the one closing line.
 """
 
 from __future__ import annotations
@@ -13,15 +23,32 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
-from bakeoff.adapters.closed_selection_file import read_closed_selection
+from bakeoff.adapters.closed_selection_file import (
+    SelectionPin,
+    pin_selection,
+    read_closed_selection,
+    require_selection_closed_on,
+)
+from bakeoff.adapters.generation_trail_file import GenerationTrailFile, read_generation_trail
 from bakeoff.adapters.parquet_result_sink import ParquetResultSink
 from bakeoff.adapters.query_split_file import read_query_split
 from bakeoff.adapters.sweep_plan_file import read_sweep_plan
-from bakeoff.application.verdict_run import VerdictRun, VerdictRunDependencies
-from bakeoff.domain.errors import AwaitingManualResponseError, InvalidConfigurationError
-from bakeoff.domain.sweep_plan import ClosedSelection
+from bakeoff.application.verdict_run import (
+    ARMS_WITHOUT_RANKED_LIST_PATH,
+    VerdictRun,
+    VerdictRunDependencies,
+)
+from bakeoff.domain.errors import (
+    AwaitingManualResponseError,
+    GeneratorUnavailableError,
+    InvalidConfigurationError,
+)
+from bakeoff.domain.protocol import ProtocolConstants
+from bakeoff.domain.queries import QueryClass
+from bakeoff.domain.sweep_plan import ClosedSelection, SweepPlan
 from bakeoff.domain.verdict_scoring import CaseScorer
 from bakeoff.domain.verdicts import TokenPrices
 from bakeoff.entrypoints.compose import (
@@ -29,6 +56,7 @@ from bakeoff.entrypoints.compose import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
     GENERATOR_CHOICES,
     LOCAL_SERVER_URL_VARIABLE,
+    MANUAL_TRANSCRIPT,
     Composition,
     GeneratorChoice,
     arm_dependencies,
@@ -61,8 +89,14 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
         "--selection",
         type=Path,
         default=None,
-        help="the closed selection `run sweep` printed; an arm whose plan offers one "
-        "configuration needs none",
+        help="the closed selection `run sweep` printed; only an arm without a ranked list "
+        "(A0, A5, A6) needs none",
+    )
+    add_unpinned_selection_argument(verdicts)
+    verdicts.add_argument(
+        "--query-classes",
+        default=None,
+        help="comma-separated classes to run, from the plan's own; default: all of them",
     )
     verdicts.add_argument("--generator", choices=GENERATOR_CHOICES, required=True)
     verdicts.add_argument(
@@ -83,6 +117,12 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
     verdicts.add_argument(
         "--request-timeout-seconds", type=float, default=DEFAULT_REQUEST_TIMEOUT_SECONDS
     )
+    verdicts.add_argument(
+        "--reasoning-effort",
+        default=None,
+        help="sent to the served model (none turns Qwen3's thinking off) and recorded in its "
+        "identity; default: the server's own",
+    )
     verdicts.add_argument("--transcript-directory", type=Path, default=None)
     verdicts.add_argument("--cases-per-batch", type=int, default=DEFAULT_CASES_PER_BATCH)
     verdicts.add_argument(
@@ -91,19 +131,60 @@ def register_verdict_command(actions: argparse._SubParsersAction[argparse.Argume
         default=None,
         help="a stratified subset of each cell's reporting split; default: all of it",
     )
+    verdicts.add_argument(
+        "--resume-from",
+        type=Path,
+        default=None,
+        help="the generation trail of an earlier run; its cases are reused wherever the "
+        "configuration and the prompt are unchanged",
+    )
     verdicts.add_argument("--runs-root", type=Path, default=None, help="default: <data-root>/runs")
     verdicts.set_defaults(run=_verdicts)
 
 
+def add_unpinned_selection_argument(command: argparse.ArgumentParser) -> None:
+    """Shared with `run sweep`, which imports it from here: this module cannot import that one."""
+    command.add_argument(
+        "--allow-unpinned-selection",
+        action="store_true",
+        help="read a --selection file printed before selections recorded their corpus, plan and "
+        "split digests; stderr says so",
+    )
+
+
+def read_selection_argument(
+    path: Path, pin: SelectionPin, *, is_plan_compared: bool, is_unpinned_allowed: bool
+) -> tuple[ClosedSelection, SelectionPin | None]:
+    """The selection `--selection` names, if it was closed on what this run uses, and the pin it
+    carries: None for a file read unpinned, so reporting it again cannot pin it after the fact."""
+    recorded = read_closed_selection(path)
+    selection = require_selection_closed_on(
+        recorded, pin, is_plan_compared=is_plan_compared, is_unpinned_allowed=is_unpinned_allowed
+    )
+    if recorded.missing_pin_keys:
+        print(recorded.describe_missing_pin(), file=sys.stderr, flush=True)
+    return selection, recorded.pin
+
+
 def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
-    plan = read_sweep_plan(arguments.plan)
+    planned = read_sweep_plan(arguments.plan)
     corpus = plan_corpus_work(composition, arguments)
-    if corpus.options.corpus_id != plan.corpus_id:
+    if corpus.options.corpus_id != planned.corpus_id:
         raise InvalidConfigurationError(
-            f"the plan is for {plan.corpus_id} and --corpus names {corpus.options.corpus_id}"
+            f"the plan is for {planned.corpus_id} and --corpus names {corpus.options.corpus_id}"
         )
     if not corpus.queries:
         raise InvalidConfigurationError("run verdicts needs --queries")
+    if arguments.resume_from is not None and arguments.generator == MANUAL_TRANSCRIPT:
+        raise InvalidConfigurationError(
+            "--resume-from is for a served generator: the manual transcript path keeps every "
+            "reply in its responses files already, and reusing cases would renumber its batches"
+        )
+    plan = _narrowed(planned, arguments.query_classes)
+    selection = _selection(composition.protocol, planned, arguments)
+    earlier_cases = (
+        () if arguments.resume_from is None else read_generation_trail(arguments.resume_from)
+    )
     token_counter = new_token_counter(arguments.tokenizer_model)
     generator = new_generator(
         composition,
@@ -115,16 +196,27 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             request_timeout_seconds=arguments.request_timeout_seconds,
             transcript_directory=arguments.transcript_directory,
             cases_per_batch=arguments.cases_per_batch,
+            reasoning_effort=arguments.reasoning_effort,
         ),
         token_counter,
     )
     manifest = run_manifest_of(composition, plan)
+    runs_root = runs_root_of(arguments)
+    trail = GenerationTrailFile(runs_root, manifest.run_id, composition.clock, sys.stderr)
+    print(f"generation trail: {trail.path}", file=sys.stderr, flush=True)
+    if arguments.resume_from is not None:
+        print(
+            f"resuming from {arguments.resume_from}: {len(earlier_cases)} cases on it",
+            file=sys.stderr,
+            flush=True,
+        )
     run = VerdictRun(
         VerdictRunDependencies(
             arms=arm_dependencies(composition, corpus.store),
             generator=generator,
             scorer=CaseScorer(),
-            sink=ParquetResultSink(runs_root_of(arguments), manifest),
+            sink=ParquetResultSink(runs_root, manifest),
+            trail=trail,
             split=read_query_split(arguments.split),
             queries=corpus.queries,
             slice_by_rung_size={
@@ -135,20 +227,68 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
             token_counter=token_counter,
             prices=TokenPrices.free(),
             cases_per_cell=arguments.cases_per_cell,
+            earlier_cases=earlier_cases,
         )
-    )
-    selection = (
-        ClosedSelection(corpus_id=plan.corpus_id, chosen=())
-        if arguments.selection is None
-        else read_closed_selection(arguments.selection, plan.corpus_id)
     )
     try:
         outcome = run.run(plan, selection)
     except AwaitingManualResponseError as waiting:
         print(f"waiting for replies: {waiting}", file=sys.stderr)
         return EXIT_AWAITING_REPLIES
+    except GeneratorUnavailableError:
+        print(
+            f"the generator went away; every case answered so far is in {trail.path}, and a "
+            f"rerun with --resume-from {trail.path} reuses them rather than asking again",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise
     print(
         f"{manifest.run_id}: {outcome.scored_cell_count} arm-cells scored on "
-        f"{outcome.case_count} cases with {generator.provider}:{generator.model_version}"
+        f"{outcome.case_count} cases with {generator.provider}:{generator.model_version} "
+        f"({outcome.reused_case_count} reused from a trail, "
+        f"{outcome.unreadable_reply_count} unreadable replies)"
     )
     return 0
+
+
+def _selection(
+    protocol: ProtocolConstants, plan: SweepPlan, arguments: argparse.Namespace
+) -> ClosedSelection:
+    """No selection is an empty one, which only arms without a ranked list can run on. The plan it
+    was closed on matters only when this plan holds an arm that was selected in mode R."""
+    if arguments.selection is None:
+        return ClosedSelection(corpus_id=plan.corpus_id, chosen=())
+    arms_without_ranked_list = set(protocol.require_texts(ARMS_WITHOUT_RANKED_LIST_PATH))
+    selection, _ = read_selection_argument(
+        arguments.selection,
+        pin_selection(plan.corpus_id, arguments.plan, arguments.split),
+        is_plan_compared=any(arm.arm_id not in arms_without_ranked_list for arm in plan.arms),
+        is_unpinned_allowed=arguments.allow_unpinned_selection,
+    )
+    return selection
+
+
+def _narrowed(plan: SweepPlan, requested: str | None) -> SweepPlan:
+    """The plan with only the classes `--query-classes` names, in the plan's own order."""
+    if requested is None:
+        return plan
+    try:
+        classes = {QueryClass(name.strip()) for name in requested.split(",")}
+    except ValueError as unknown:
+        raise InvalidConfigurationError(
+            f"--query-classes takes classes from {[item.value for item in QueryClass]}, "
+            f"got {requested!r}"
+        ) from unknown
+    outside = sorted(item.value for item in classes - set(plan.query_classes))
+    if outside:
+        raise InvalidConfigurationError(
+            f"--query-classes narrows the plan and never widens it; the plan has no {outside}"
+        )
+    narrowed = tuple(item for item in plan.query_classes if item in classes)
+    print(
+        f"classes narrowed by --query-classes to {[item.value for item in narrowed]}",
+        file=sys.stderr,
+        flush=True,
+    )
+    return replace(plan, query_classes=narrowed)

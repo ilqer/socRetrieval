@@ -16,10 +16,12 @@ from bakeoff.adapters.parquet_result_sink import (
     PER_QUERY_DIRECTORY,
     RETRIEVAL_DIRECTORY,
     VERDICT_DIRECTORY,
+    VERDICT_PER_CASE_DIRECTORY,
     ParquetResultSink,
 )
 from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWrittenError
 from bakeoff.domain.metrics import (
+    CaseOutcome,
     ChainVerdictMetrics,
     PointLookupRetrievalMetrics,
     QueryOutcome,
@@ -238,6 +240,7 @@ def verdict_metrics_of(gated_correctness: float = 0.5) -> VerdictMetrics:
         false_positive_rate=0.1,
         correct_abstention_rate=0.9,
         wrongful_abstention_rate=0.05,
+        unreadable_reply_rate=0.02,
         answer_set_f1=0.6,
         citation_validity=0.95,
         citation_precision=0.7,
@@ -260,8 +263,11 @@ def test_a_verdict_row_carries_the_cell_that_produced_it_then_the_numbers() -> N
     assert row["arm_id"] == "a1_bm25"
     assert row["false_negative_rate"] == pytest.approx(0.25)
     assert row["missed_as_benign_rate"] == pytest.approx(0.125)
+    assert row["unreadable_reply_rate"] == pytest.approx(0.02)
     assert row["gated_correctness"] == pytest.approx(0.5)
     assert row["gpu_seconds_per_case"] == pytest.approx(1.5)
+    assert row["cost_per_case"] == pytest.approx(0.0)
+    assert row["p95_latency_ms"] == pytest.approx(2600.0)
 
 
 def test_a_verdict_row_names_the_generator_that_produced_it() -> None:
@@ -290,6 +296,7 @@ def test_a_chain_verdict_row_carries_step_recall_and_order_agreement() -> None:
                     "false_positive_rate",
                     "correct_abstention_rate",
                     "wrongful_abstention_rate",
+                    "unreadable_reply_rate",
                     "answer_set_f1",
                     "citation_validity",
                     "citation_precision",
@@ -408,3 +415,83 @@ def test_the_in_memory_sink_holds_query_outcomes_until_the_commit() -> None:
         "q1",
         "q2",
     ]
+
+
+def case_outcome_of(query_id: str, *, is_attack: bool) -> CaseOutcome:
+    """An attack answered benign, or a null case that abstained: each leaves the other's columns
+    null, which is what the table has to carry through."""
+    return CaseOutcome(
+        query_id=query_id,
+        is_false_negative=True if is_attack else None,
+        is_missed_as_benign=True if is_attack else None,
+        is_false_positive=None if is_attack else False,
+        has_abstained=not is_attack,
+        is_correct_abstention=None if is_attack else True,
+        is_wrongful_abstention=False if is_attack else None,
+        is_unreadable_reply=False,
+        answer_set_f1=0.0 if is_attack else None,
+        citation_validity=None,
+        citation_precision=None,
+        citation_recall=0.0 if is_attack else None,
+        is_gated_correct=not is_attack,
+        input_token_count=1800,
+        output_token_count=220,
+        gpu_seconds=1.5,
+        step_recall=None,
+        order_agreement_tau=None,
+    )
+
+
+CASE_OUTCOMES = (case_outcome_of("q1", is_attack=True), case_outcome_of("n1", is_attack=False))
+
+
+def test_what_each_case_scored_is_written_beside_the_verdict_means_on_commit(
+    tmp_path: Path,
+) -> None:
+    sink = ParquetResultSink(tmp_path, MANIFEST)
+    sink.record_verdict(run_configuration(), verdict_metrics_of())
+    sink.record_case_outcomes(run_configuration(), CASE_OUTCOMES)
+    assert not (tmp_path / "run-0001").exists()
+
+    sink.commit()
+
+    run = tmp_path / "run-0001"
+    written = run / VERDICT_PER_CASE_DIRECTORY / "fixture__POINT_LOOKUP__1000.parquet"
+    rows = (
+        duckdb.connect()
+        .execute(
+            "SELECT arm_id, config_hash, query_id, is_false_negative, is_correct_abstention, "
+            f"is_unreadable_reply, input_token_count FROM '{written}' ORDER BY query_id"
+        )
+        .fetchall()
+    )
+    config_hash = run_configuration().config_hash
+    assert rows == [
+        ("a1_bm25", config_hash, "n1", None, True, False, 1800),
+        ("a1_bm25", config_hash, "q1", True, None, False, 1800),
+    ]
+    assert (run / VERDICT_DIRECTORY / "fixture__POINT_LOOKUP__1000.parquet").is_file()
+
+
+def test_a_run_with_no_verdicts_writes_no_per_case_directory(tmp_path: Path) -> None:
+    sink = ParquetResultSink(tmp_path, MANIFEST)
+    sink.record_retrieval(run_configuration(), metrics_of())
+
+    sink.commit()
+
+    assert not (tmp_path / "run-0001" / VERDICT_PER_CASE_DIRECTORY).exists()
+
+
+def test_the_in_memory_sink_holds_case_outcomes_until_the_commit() -> None:
+    sink = InMemoryResultSink()
+    sink.record_case_outcomes(run_configuration(), CASE_OUTCOMES)
+    assert sink.case_outcome_rows_of("fixture__POINT_LOOKUP__1000") == ()
+
+    sink.commit()
+
+    rows = sink.case_outcome_rows_of("fixture__POINT_LOOKUP__1000")
+    assert [(row["query_id"], row["is_false_negative"]) for row in rows] == [
+        ("q1", True),
+        ("n1", None),
+    ]
+    assert sink.query_outcome_rows_of("fixture__POINT_LOOKUP__1000") == ()

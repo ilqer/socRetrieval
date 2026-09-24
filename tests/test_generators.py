@@ -115,7 +115,7 @@ class SteppingClock:
         return self._seconds
 
 
-def local_generator(url: str) -> LocalServerGenerator:
+def local_generator(url: str, reasoning_effort: str | None = None) -> LocalServerGenerator:
     return LocalServerGenerator(
         LocalServerOptions(
             base_url=url,
@@ -123,6 +123,7 @@ def local_generator(url: str) -> LocalServerGenerator:
             temperature=0.0,
             max_output_tokens=4000,
             timeout_seconds=5.0,
+            reasoning_effort=reasoning_effort,
         ),
         SteppingClock(),
     )
@@ -152,7 +153,7 @@ def test_the_token_counts_are_the_servers_own(completion_server: CompletionServe
 
     assert (result.input_token_count, result.output_token_count) == (321, 45)
     assert result.provider == "local-server"
-    assert result.model_version == "qwen3-8b"
+    assert result.model_version == "qwen3-8b reasoning_effort=server-default"
     assert result.generation_latency_ms == pytest.approx(250.0)
 
 
@@ -306,3 +307,25 @@ def test_one_query_put_to_two_arms_is_two_cases() -> None:
 
     assert case_id_of(make_query("PL-1"), PROMPT) != case_id_of(make_query("PL-1"), other_prompt)
     assert case_id_of(make_query("PL-1"), PROMPT).startswith("PL-1#")
+
+
+def test_a_reasoning_effort_is_sent_and_recorded_with_the_model(
+    completion_server: CompletionServer,
+) -> None:
+    """Thinking or not changes what is measured as much as the model does, so a run records it."""
+    result = local_generator(completion_server.url, "none").generate(make_query("PL-1"), PROMPT)
+
+    (request,) = completion_server.requests
+    assert isinstance(request["body"], dict)
+    assert request["body"]["reasoning_effort"] == "none"
+    assert result.model_version == "qwen3-8b reasoning_effort=none"
+
+
+def test_no_reasoning_effort_sends_none_and_leaves_the_servers_default(
+    completion_server: CompletionServer,
+) -> None:
+    local_generator(completion_server.url).generate(make_query("PL-1"), PROMPT)
+
+    (request,) = completion_server.requests
+    assert isinstance(request["body"], dict)
+    assert "reasoning_effort" not in request["body"]

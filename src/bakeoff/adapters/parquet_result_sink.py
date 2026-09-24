@@ -3,13 +3,17 @@
 Nothing reaches the filesystem until `commit`. A sweep that crashed halfway through and left three
 of nine cells behind would produce a table that reads cleanly and is missing two thirds of the
 comparison, which is worse than no table at all (ARCHITECTURE.md section 10).
+
+Each mode's means sit beside what each unit scored on its own, committed by the same rename:
+`per_query/` beside `retrieval/`, and `verdict_per_case/` beside `verdict/`. A mean with no
+per-unit values behind it is a number no paired test can check.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 
@@ -17,9 +21,11 @@ import duckdb
 import pyarrow as pa
 
 from bakeoff.domain.errors import InvalidConfigurationError, SliceAlreadyWrittenError
-from bakeoff.domain.metrics import QueryOutcome, RetrievalMetrics, VerdictMetrics
+from bakeoff.domain.metrics import CaseOutcome, QueryOutcome, RetrievalMetrics, VerdictMetrics
 from bakeoff.domain.result_rows import (
+    CaseOutcomeCell,
     ResultCell,
+    case_outcome_rows,
     query_outcome_rows,
     results_table_name,
     retrieval_result_row,
@@ -32,6 +38,9 @@ MANIFEST_NAME = "manifest.json"
 RETRIEVAL_DIRECTORY = "retrieval"
 VERDICT_DIRECTORY = "verdict"
 PER_QUERY_DIRECTORY = "per_query"
+VERDICT_PER_CASE_DIRECTORY = "verdict_per_case"
+
+type _RowsByTable = Mapping[str, Sequence[Mapping[str, CaseOutcomeCell]]]
 
 
 class ParquetResultSink:
@@ -43,6 +52,7 @@ class ParquetResultSink:
         self._rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
         self._verdict_rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
         self._query_outcome_rows_by_table: dict[str, list[dict[str, ResultCell]]] = {}
+        self._case_outcome_rows_by_table: dict[str, list[dict[str, CaseOutcomeCell]]] = {}
 
     def record_retrieval(
         self, run_configuration: RunConfiguration, metrics: RetrievalMetrics
@@ -63,6 +73,13 @@ class ParquetResultSink:
         rows = [dict(row) for row in query_outcome_rows(run_configuration, outcomes)]
         self._query_outcome_rows_by_table.setdefault(table, []).extend(rows)
 
+    def record_case_outcomes(
+        self, run_configuration: RunConfiguration, outcomes: Sequence[CaseOutcome]
+    ) -> None:
+        table = results_table_name(run_configuration)
+        rows = [dict(row) for row in case_outcome_rows(run_configuration, outcomes)]
+        self._case_outcome_rows_by_table.setdefault(table, []).extend(rows)
+
     def commit(self) -> None:
         """Writes the manifest and every table into a temporary directory, then renames it.
 
@@ -80,12 +97,13 @@ class ParquetResultSink:
             _write_tables(staged / RETRIEVAL_DIRECTORY, self._rows_by_table)
             _write_tables(staged / VERDICT_DIRECTORY, self._verdict_rows_by_table)
             _write_tables(staged / PER_QUERY_DIRECTORY, self._query_outcome_rows_by_table)
+            _write_tables(staged / VERDICT_PER_CASE_DIRECTORY, self._case_outcome_rows_by_table)
             staged.replace(self._destination)
         finally:
             _clear(staged)
 
 
-def _write_tables(directory: Path, rows_by_table: dict[str, list[dict[str, ResultCell]]]) -> None:
+def _write_tables(directory: Path, rows_by_table: _RowsByTable) -> None:
     """A mode that recorded nothing leaves no directory: an empty one reads as a sweep that ran
     and measured zero, rather than one that never ran that mode at all."""
     if not rows_by_table:
@@ -103,7 +121,7 @@ def _write_manifest(destination: Path, manifest: RunManifest) -> None:
         os.fsync(handle.fileno())
 
 
-def _write_parquet(rows: list[dict[str, ResultCell]], destination: Path) -> None:
+def _write_parquet(rows: Sequence[Mapping[str, CaseOutcomeCell]], destination: Path) -> None:
     columns = sorted({name for row in rows for name in row})
     table = pa.table({name: [row.get(name) for row in rows] for name in columns})
     connection = duckdb.connect(":memory:")

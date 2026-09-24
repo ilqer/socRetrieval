@@ -75,6 +75,7 @@ LOCAL_SERVER_URL_VARIABLE = "BAKEOFF_LOCAL_SERVER_URL"
 DEFAULT_LOCAL_SERVER_URL = "http://127.0.0.1:8080"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 600.0
 QWEN3_RERANKER_FAMILY = "Qwen3-Reranker"
+AGENT_REASONING_EFFORT_OPTION = "agent_reasoning_effort"
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +243,11 @@ def arm_dependencies(composition: Composition, event_store: EventStore) -> ArmDe
                 temperature=protocol.require_decimal("generator.temperature"),
                 max_output_tokens=protocol.require_integer("generator.max_output_tokens"),
                 timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+                reasoning_effort=(
+                    None
+                    if options.get(AGENT_REASONING_EFFORT_OPTION) is None
+                    else str(options.get(AGENT_REASONING_EFFORT_OPTION))
+                ),
             )
         )
 
@@ -337,6 +343,8 @@ class GeneratorChoice:
     request_timeout_seconds: float
     transcript_directory: Path | None
     cases_per_batch: int
+    reasoning_effort: str | None = None
+    """Sent to a served model and recorded in its identity; None leaves the server's default."""
 
 
 def new_token_counter(model_id: str) -> TokenCounter:
@@ -357,6 +365,7 @@ def new_generator(
                 temperature=protocol.require_decimal("generator.temperature"),
                 max_output_tokens=protocol.require_integer("generator.max_output_tokens"),
                 timeout_seconds=choice.request_timeout_seconds,
+                reasoning_effort=choice.reasoning_effort,
             ),
             composition.clock,
         )

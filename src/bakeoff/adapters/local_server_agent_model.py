@@ -25,7 +25,12 @@ import json
 import re
 from typing import Final
 
-from bakeoff.adapters.openai_compatible_chat import ChatMessage, LocalServerOptions, complete_chat
+from bakeoff.adapters.openai_compatible_chat import (
+    ChatMessage,
+    LocalServerOptions,
+    complete_chat,
+    served_model_identity,
+)
 from bakeoff.domain.agents import (
     CALL_ARGUMENTS_KEY,
     CALL_TOOL_KEY,
@@ -52,7 +57,7 @@ class LocalServerAgentModel:
 
     @property
     def model_id(self) -> str:
-        return self._options.model
+        return served_model_identity(self._options)
 
     def next_call(self, transcript: AgentTranscript) -> ToolCall:
         completion = complete_chat(

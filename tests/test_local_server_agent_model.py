@@ -258,7 +258,9 @@ def test_a_conversation_is_counted_message_by_message() -> None:
 
 
 def test_the_model_id_is_the_name_the_server_knows_the_model_by() -> None:
-    assert served_agent("http://127.0.0.1:8080").model_id == "qwen3-8b"
+    assert (
+        served_agent("http://127.0.0.1:8080").model_id == "qwen3-8b reasoning_effort=server-default"
+    )
 
 
 def test_a_server_that_reports_no_usage_is_refused_rather_than_estimated_for(

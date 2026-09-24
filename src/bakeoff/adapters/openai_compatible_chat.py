@@ -31,6 +31,13 @@ class LocalServerOptions:
     temperature: float
     max_output_tokens: int
     timeout_seconds: float
+    reasoning_effort: str | None = None
+    """Sent as `reasoning_effort` when set; `none` switches a reasoning model's thinking off.
+
+    It changes what is measured as much as the model does (Qwen3-8B on Ollama: 48 s a case
+    thinking, 3 s not, measured 2026-09-24), so it is part of the model's recorded identity
+    (`served_model_identity`) and a run with it and one without are never pooled. None sends
+    nothing and leaves the server's default, which is recorded as such."""
 
     def __post_init__(self) -> None:
         if not self.base_url.startswith(("http://", "https://")):
@@ -39,6 +46,12 @@ class LocalServerOptions:
             raise InvalidConfigurationError("the local server needs the model name it serves")
         if self.timeout_seconds <= 0:
             raise InvalidConfigurationError("a request without a timeout can hang a run for good")
+
+
+def served_model_identity(options: LocalServerOptions) -> str:
+    """The model's name as a run records it: the served name and how it was asked to reason."""
+    effort = "server-default" if options.reasoning_effort is None else options.reasoning_effort
+    return f"{options.model} reasoning_effort={effort}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +81,8 @@ def complete_chat(
         "max_tokens": options.max_output_tokens,
         "stream": False,
     }
+    if options.reasoning_effort is not None:
+        body["reasoning_effort"] = options.reasoning_effort
     request = urllib.request.Request(
         options.base_url.rstrip("/") + COMPLETIONS_PATH,
         data=json.dumps(body).encode("utf-8"),

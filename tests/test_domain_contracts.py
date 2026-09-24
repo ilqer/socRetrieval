@@ -264,6 +264,7 @@ def _verdict_metrics(query_class: QueryClass, chain: ChainVerdictMetrics | None)
         false_positive_rate=0.0,
         correct_abstention_rate=1.0,
         wrongful_abstention_rate=0.0,
+        unreadable_reply_rate=0.0,
         answer_set_f1=0.8,
         citation_validity=1.0,
         citation_precision=0.9,

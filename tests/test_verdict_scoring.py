@@ -8,6 +8,7 @@ verdict column of every table in the final report.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from types import MappingProxyType
 
 import pytest
 
@@ -16,8 +17,20 @@ from bakeoff.domain.gold import GoldGroup, GoldSet
 from bakeoff.domain.metrics import ScoringRequest
 from bakeoff.domain.protocol import ProtocolConstants
 from bakeoff.domain.queries import ExpectedOutcome, QueryClass
+from bakeoff.domain.result_rows import (
+    PER_CASE_COLUMN_BY_VERDICT_COLUMN,
+    case_outcome_rows,
+    verdict_metric_columns,
+)
 from bakeoff.domain.retrieval import IndexStatistics
-from bakeoff.domain.verdict_scoring import AnsweredCase, CaseScorer
+from bakeoff.domain.run_configuration import RunConfiguration
+from bakeoff.domain.verdict_scoring import (
+    AnsweredCase,
+    CaseScorer,
+    abstention_for_an_unreadable_reply,
+    explain_why_a_cell_cannot_be_wrong,
+    score_each_case,
+)
 from bakeoff.domain.verdicts import (
     GenerationResult,
     TokenPrices,
@@ -77,6 +90,26 @@ def case_of(
             provider="fake",
             model_version="none",
         ),
+    )
+
+
+def unreadable_case(
+    query_id: str, expected: ExpectedOutcome, *, input_tokens: int = 100, latency_ms: float = 1.0
+) -> AnsweredCase:
+    """A reply that failed the verdict schema, as the runner hands it to the scorer."""
+    return AnsweredCase(
+        expected=expected,
+        evidence_event_ids=("e1",),
+        generation=abstention_for_an_unreadable_reply(
+            query_id,
+            "the reply holds no JSON object",
+            input_token_count=input_tokens,
+            output_token_count=0,
+            generation_latency_ms=latency_ms,
+            provider="fake",
+            model_version="none",
+        ),
+        is_unreadable_reply=True,
     )
 
 
@@ -587,3 +620,226 @@ def test_a_cell_holding_nothing_but_attacks_is_refused_too(protocol: ProtocolCon
 
     with pytest.raises(Exception, match="every case here is an attack"):
         CaseScorer().score(cases, request_for(protocol, cases), FREE)
+
+
+# ---- whether a cell can be wrong at all, decided before anything is generated ------------------
+
+
+def test_a_cell_can_be_wrong_only_with_an_attack_and_something_that_is_not_one() -> None:
+    attack = expectation(MALICIOUS)
+    benign = expectation(BENIGN)
+    null = expectation(BENIGN, should_abstain=True)
+
+    assert explain_why_a_cell_cannot_be_wrong([attack, benign]) is None
+    assert explain_why_a_cell_cannot_be_wrong([attack, null]) is None
+    assert "no attack" in str(explain_why_a_cell_cannot_be_wrong([benign, null]))
+    assert "every case here is an attack" in str(explain_why_a_cell_cannot_be_wrong([attack]))
+
+
+def test_a_null_case_is_never_an_attack_however_it_is_classified() -> None:
+    """A null query declared malicious still has nothing to find, so a cell of attacks and one
+    such case has a false positive rate to report."""
+    null_but_malicious = expectation(MALICIOUS, should_abstain=True)
+
+    assert explain_why_a_cell_cannot_be_wrong([expectation(MALICIOUS), null_but_malicious]) is None
+
+
+# ---- an unreadable reply is a failure of its case, not of the run -------------------------------
+
+
+def test_an_unreadable_reply_is_read_as_an_abstention_that_cites_nothing() -> None:
+    generation = abstention_for_an_unreadable_reply(
+        "q1",
+        "the reply holds no JSON object",
+        input_token_count=120,
+        output_token_count=0,
+        generation_latency_ms=900.0,
+        provider="local-server",
+        model_version="qwen3-8b",
+    )
+
+    verdict = generation.verdict
+    assert verdict.has_abstained
+    assert (verdict.cited_event_ids, verdict.answer_set) == ((), ())
+    assert "no JSON object" in verdict.rationale
+    assert (generation.input_token_count, generation.generation_latency_ms) == (120, 900.0)
+
+
+def test_an_unreadable_reply_to_an_attack_is_a_miss_though_not_a_benign_one(
+    protocol: ProtocolConstants,
+) -> None:
+    # Two attacks: q1's reply could not be read, q2 was called malicious -> 1/2 missed. Nothing
+    # was waved through as benign, and 1 of the 3 cases was unreadable.
+    cases = [
+        unreadable_case("q1", expectation(MALICIOUS)),
+        case_of("q2", expectation(MALICIOUS), MALICIOUS),
+        quiet_case(),
+    ]
+
+    metrics = CaseScorer().score(cases, request_for(protocol, cases), FREE)
+
+    assert metrics.false_negative_rate == pytest.approx(0.5)
+    assert metrics.missed_as_benign_rate == pytest.approx(0.0)
+    assert metrics.unreadable_reply_rate == pytest.approx(1 / 3)
+
+
+def test_an_unreadable_reply_earns_nothing_where_an_abstention_would_have_been_right(
+    protocol: ProtocolConstants,
+) -> None:
+    """A model that fails the schema on every null query would otherwise lead correct abstention.
+
+    n1 unreadable, n2 abstained: correct abstention 1/2. Gated: n1 no, n2 yes, and the attack q1
+    (called malicious, expecting no answer set, citing nothing) yes -> 2/3.
+    """
+    cases = [
+        unreadable_case("n1", expectation(BENIGN, should_abstain=True)),
+        case_of("n2", expectation(BENIGN, should_abstain=True), BENIGN, has_abstained=True),
+        case_of("q1", expectation(MALICIOUS), MALICIOUS),
+    ]
+
+    metrics = CaseScorer().score(cases, request_for(protocol, cases), FREE)
+
+    assert metrics.correct_abstention_rate == pytest.approx(0.5)
+    assert metrics.gated_correctness == pytest.approx(2 / 3)
+
+
+def test_an_unreadable_reply_to_an_answerable_case_abstained_wrongly_and_answered_nothing(
+    protocol: ProtocolConstants,
+) -> None:
+    # b1 expects an empty answer set, which an empty reply would match at F1 1.0; an unreadable
+    # reply named nothing readable, so it scores 0.0 there. The attack keeps the cell valid, and
+    # an unreadable reply escalated nothing, so it is no false positive.
+    cases = [
+        unreadable_case("b1", expectation(BENIGN)),
+        case_of("q1", expectation(MALICIOUS), MALICIOUS),
+    ]
+
+    metrics = CaseScorer().score(cases, request_for(protocol, cases), FREE)
+
+    assert metrics.wrongful_abstention_rate == pytest.approx(0.5)
+    assert metrics.answer_set_f1 == pytest.approx(0.5)
+    assert metrics.false_positive_rate == pytest.approx(0.0)
+
+
+def test_every_reply_read_leaves_the_unreadable_share_at_zero(protocol: ProtocolConstants) -> None:
+    cases = [case_of("q1", expectation(MALICIOUS)), quiet_case()]
+
+    metrics = CaseScorer().score(cases, request_for(protocol, cases), FREE)
+
+    assert metrics.unreadable_reply_rate == pytest.approx(0.0)
+
+
+# ---- per case: what the paired tests read -------------------------------------------------------
+
+
+def test_each_case_carries_a_value_only_where_its_column_can_be_true_of_it(
+    protocol: ProtocolConstants,
+) -> None:
+    gold = {"q1": GoldSet(("e1",))}
+    cases = [
+        case_of("q1", expectation(MALICIOUS, ("e1",)), BENIGN, cited=("e1",), shown=("e1",)),
+        case_of("n1", expectation(BENIGN, should_abstain=True), BENIGN, has_abstained=True),
+    ]
+
+    attack, null = score_each_case(cases, request_for(protocol, gold=gold))
+
+    assert attack.query_id == "q1"
+    assert (attack.is_false_negative, attack.is_missed_as_benign) == (True, True)
+    assert (attack.is_false_positive, attack.is_correct_abstention) == (None, None)
+    assert attack.is_wrongful_abstention is False
+    assert attack.citation_validity == pytest.approx(1.0)
+    assert attack.citation_recall == pytest.approx(1.0)
+    assert attack.step_recall is None
+    assert (null.is_false_negative, null.is_missed_as_benign) == (None, None)
+    assert (null.is_false_positive, null.has_abstained, null.is_correct_abstention) == (
+        False,
+        True,
+        True,
+    )
+    assert (null.answer_set_f1, null.citation_validity, null.citation_recall) == (None, None, None)
+    assert null.is_gated_correct
+
+
+def test_a_case_whose_gold_disagrees_with_it_is_refused_per_case_too(
+    protocol: ProtocolConstants,
+) -> None:
+    cases = [case_of("q1", expectation(MALICIOUS, ("e1",)), cited=("e1",), shown=("e1",))]
+
+    with pytest.raises(Exception, match="q1"):
+        score_each_case(cases, request_for(protocol, gold={}))
+
+
+def run_configuration_for(query_class: QueryClass) -> RunConfiguration:
+    return RunConfiguration(
+        corpus_id="fixture",
+        rung_size=12,
+        query_class=query_class,
+        arm_id="a1_bm25",
+        arm_options=MappingProxyType({}),
+        generator_model_version="fake:none",
+        prompt_template_id="verdict-prompt-v1",
+        evidence_block_format="bracketed_event_id_lines",
+        generator_temperature=0.0,
+        generator_max_output_tokens=4000,
+        corpus_record_id="r1",
+        corpus_manifest_hash="def456",
+        rung_manifest_hash="ghi789",
+        subsample_seed=1,
+        normalisation_revision="0.1.0",
+        template_miner_config_hash="jkl012",
+        evidence_ordering_rule="chronological_by_timestamp",
+        per_event_token_cap=512,
+        hardware_profile="test",
+        lockfile_hash="789abc",
+    )
+
+
+@pytest.mark.parametrize("query_class", list(QueryClass))
+def test_the_mean_of_each_case_column_is_the_verdict_table_value(
+    protocol: ProtocolConstants, query_class: QueryClass
+) -> None:
+    """The per-case table and the verdict table name one measurement two ways, and
+    `PER_CASE_COLUMN_BY_VERDICT_COLUMN` is where the two spellings meet. If either drifted, McNemar
+    would read a different outcome from the rate the table reports."""
+    gold = {
+        "q1": chain_gold(("e1",), ("e2",), ("e3",)),
+        "q2": chain_gold(("e4",), ("e5",)),
+        "q3": GoldSet(("e8",)),
+        "b1": GoldSet(("e6",)),
+    }
+    cases = [
+        case_of("q1", expectation(MALICIOUS, ("e1",)), cited=("e3", "e1", "e2"), shown=("e1",)),
+        case_of("q2", expectation(MALICIOUS), BENIGN, cited=("e4", "e9"), shown=("e4", "e5")),
+        unreadable_case("q3", expectation(MALICIOUS), input_tokens=300, latency_ms=250.0),
+        case_of("b1", expectation(BENIGN, ("e6",)), MALICIOUS, answered=("e6",), latency_ms=40.0),
+        case_of("n1", expectation(BENIGN, should_abstain=True), BENIGN, has_abstained=True),
+        case_of("n2", expectation(BENIGN, should_abstain=True), MALICIOUS, cited=("e7",)),
+    ]
+    request = request_for(protocol, query_class=query_class, gold=gold)
+
+    table_values = verdict_metric_columns(CaseScorer().score(cases, request, FREE))
+    rows = case_outcome_rows(run_configuration_for(query_class), score_each_case(cases, request))
+
+    assert set(table_values) <= set(PER_CASE_COLUMN_BY_VERDICT_COLUMN)
+    for verdict_column, table_value in table_values.items():
+        case_column = PER_CASE_COLUMN_BY_VERDICT_COLUMN[verdict_column]
+        values = [row[case_column] for row in rows]
+        present = [float(value) for value in values if isinstance(value, int | float)]
+        assert len(present) == sum(value is not None for value in values), case_column
+        per_case_mean = sum(present) / len(present) if present else 0.0
+        assert per_case_mean == pytest.approx(table_value), verdict_column
+
+
+def test_a_per_case_row_names_its_cell_arm_and_configuration(protocol: ProtocolConstants) -> None:
+    cases = [case_of("q1", expectation(MALICIOUS)), quiet_case()]
+    run = run_configuration_for(QueryClass.POINT_LOOKUP)
+
+    rows = case_outcome_rows(run, score_each_case(cases, request_for(protocol, cases)))
+
+    assert [row["query_id"] for row in rows] == ["q1", "b0"]
+    assert {row["arm_id"] for row in rows} == {"a1_bm25"}
+    assert {row["config_hash"] for row in rows} == {run.config_hash}
+    assert {row["generator_model_version"] for row in rows} == {"fake:none"}
+    assert "step_recall" not in rows[0]
+    assert rows[0]["is_false_negative"] is False
+    assert rows[1]["is_false_negative"] is None

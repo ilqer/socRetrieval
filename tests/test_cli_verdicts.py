@@ -1,7 +1,9 @@
-"""`bakeoff run verdicts` end to end on the fixture corpus, through the manual transcript path.
+"""`bakeoff run verdicts` end to end on the fixture corpus.
 
-The first run writes every prompt and exits 3 with nothing committed; replies are pasted; the
-second run reads them and commits the verdict table. The tokeniser is the word-counting fake,
+Through the manual transcript path, the first run writes every prompt and exits 3 with nothing
+committed; replies are pasted; the second run reads them and commits the verdict tables. Through a
+served generator, stood in for by `FakeGenerator`, every case reaches the trail as it is answered,
+and a run the server walked out on resumes from it. The tokeniser is the word-counting fake,
 because the real one is a model download the suite never makes.
 """
 
@@ -10,20 +12,29 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+import pyarrow.parquet as pq
 import pytest
 
-from bakeoff.application.arm_registry import ArmDependencies, register_arm
+from bakeoff.adapters.sweep_progress_file import PROGRESS_SUFFIX
+from bakeoff.application.arm_registry import ArmDependencies, ArmFactory, register_arm
+from bakeoff.domain.errors import GeneratorUnavailableError
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
+from bakeoff.domain.prompts import Prompt
 from bakeoff.domain.protocol import ProtocolValue
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.retrieval import IndexStatistics, RetrievalResult, RetrievedEvidence
+from bakeoff.domain.verdicts import GenerationResult
 from bakeoff.entrypoints import verdict_commands
 from bakeoff.entrypoints.cli import main
+from fake_generator import FakeGenerator
 from fake_token_counter import FakeTokenCounter
 
 ARM_ID = "a1_everything"
+WITHOUT_RANKED_LIST = "a0_long_context"
+TABLE = "fixture__POINT_LOOKUP__36.parquet"
 ABSTAIN = json.dumps(
     {
         "classification": "benign",
@@ -36,50 +47,113 @@ ABSTAIN = json.dumps(
 )
 
 
-class EverythingArm:
+def everything_arm(arm_id: str) -> ArmFactory:
     """Hands over the rung in time order, cut at depth."""
 
-    def __init__(
-        self, dependencies: ArmDependencies, _options: Mapping[str, ProtocolValue]
-    ) -> None:
-        self._store = dependencies.event_store
-        self._events: tuple[NormalizedEvent, ...] = ()
+    class EverythingArm:
+        def __init__(
+            self, dependencies: ArmDependencies, _options: Mapping[str, ProtocolValue]
+        ) -> None:
+            self._store = dependencies.event_store
+            self._events: tuple[NormalizedEvent, ...] = ()
 
-    @property
-    def arm_id(self) -> str:
-        return ARM_ID
+        @property
+        def arm_id(self) -> str:
+            return arm_id
 
-    def index(self, corpus_slice: CorpusSlice) -> IndexStatistics:
-        self._events = tuple(self._store.read(corpus_slice))
-        return IndexStatistics(document_count=len(self._events), build_seconds=0.0, size_bytes=1)
+        def index(self, corpus_slice: CorpusSlice) -> IndexStatistics:
+            self._events = tuple(self._store.read(corpus_slice))
+            return IndexStatistics(
+                document_count=len(self._events), build_seconds=0.0, size_bytes=1
+            )
 
-    def retrieve(self, query: EvaluationQuery, depth: int) -> RetrievalResult:
-        return RetrievalResult(
-            query_id=query.query_id,
-            arm_id=ARM_ID,
-            evidence=tuple(
-                RetrievedEvidence(event.event_id, event.message, 1.0, rank)
-                for rank, event in enumerate(self._events[:depth], start=1)
-            ),
-            retrieval_latency_ms=1.0,
-            config_hash="test",
-        )
+        def retrieve(self, query: EvaluationQuery, depth: int) -> RetrievalResult:
+            return RetrievalResult(
+                query_id=query.query_id,
+                arm_id=arm_id,
+                evidence=tuple(
+                    RetrievedEvidence(event.event_id, event.message, 1.0, rank)
+                    for rank, event in enumerate(self._events[:depth], start=1)
+                ),
+                retrieval_latency_ms=1.0,
+                config_hash="test",
+            )
+
+    return EverythingArm
+
+
+class LeavingGenerator(FakeGenerator):
+    """The fake's replies until the server walks out, after a given number of answers."""
+
+    def __init__(self, answers_before_leaving: int | None = None) -> None:
+        super().__init__()
+        self._answers_before_leaving = answers_before_leaving
+
+    def generate(self, query: EvaluationQuery, prompt: Prompt) -> GenerationResult:
+        leaving = self._answers_before_leaving
+        if leaving is not None and len(self.prompts) >= leaving:
+            raise GeneratorUnavailableError("http://127.0.0.1:8080: no completion")
+        return super().generate(query, prompt)
 
 
 @pytest.fixture(autouse=True)
 def isolated(empty_arm_registry: None, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
     monkeypatch.delenv("BAKEOFF_DATA_ROOT", raising=False)
     monkeypatch.setattr(verdict_commands, "new_token_counter", lambda _model_id: FakeTokenCounter())
-    register_arm(ARM_ID)(EverythingArm)
+    register_arm(ARM_ID)(everything_arm(ARM_ID))
+    register_arm(WITHOUT_RANKED_LIST)(everything_arm(WITHOUT_RANKED_LIST))
 
 
-def test_a_manual_run_waits_for_replies_then_commits_the_verdict_table(
-    tmp_path: Path, fixture_root: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def served_by(monkeypatch: pytest.MonkeyPatch, generator: FakeGenerator) -> FakeGenerator:
+    """`--generator local-server`, answered by the fake rather than by a server."""
+    monkeypatch.setattr(verdict_commands, "new_generator", lambda *_arguments: generator)
+    return generator
+
+
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """A built store, a drawn split, a mode-R plan and the selection `run sweep --json` closed."""
+
+    tmp_path: Path
+    corpus: tuple[str, ...]
+    runs_root: Path
+    split: Path
+    plan: Path
+    selection: Path
+
+    def verdicts(self, *extra: str, plan: Path | None = None) -> list[str]:
+        return [
+            "run", "verdicts", *self.corpus, "--plan", str(plan or self.plan),
+            "--split", str(self.split), "--generator-model", "qwen3-8b",
+            "--tokenizer-model", "fake", *extra,
+        ]  # fmt: skip
+
+    def served(self, *extra: str, plan: Path | None = None) -> list[str]:
+        return self.verdicts(
+            "--generator", "local-server", "--runs-root", str(self.runs_root), *extra, plan=plan
+        )
+
+    def plan_file(self, name: str, text: str) -> Path:
+        path = self.tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def selection_file(self, name: str, document: Mapping[str, object]) -> Path:
+        path = self.tmp_path / name
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return path
+
+
+@pytest.fixture
+def prepared(tmp_path: Path, fixture_root: Path, capsys: pytest.CaptureFixture[str]) -> Prepared:
     queries = fixture_root / "queries" / "fixture_queries.jsonl"
-    store_root, runs_root, transcripts = (tmp_path / name for name in ("events", "runs", "t"))
-    store_root.mkdir()
-    runs_root.mkdir()
+    # Run identifiers are the second a run started, so the sweep keeps its trail apart from the
+    # verdict runs a test starts within the same second.
+    store_root, runs_root, sweep_runs_root = (
+        tmp_path / name for name in ("events", "runs", "sweep-runs")
+    )
+    for directory in (store_root, runs_root, sweep_runs_root):
+        directory.mkdir()
     split = tmp_path / "split.json"
     plan = tmp_path / "plan.toml"
     plan.write_text(
@@ -87,26 +161,41 @@ def test_a_manual_run_waits_for_replies_then_commits_the_verdict_table(
         f"[[arms]]\narm_id = '{ARM_ID}'\n",
         encoding="utf-8",
     )
-    corpus = [
+    corpus = (
         "--corpus", "fixture", "--data-root", str(fixture_root),
         "--store-root", str(store_root), "--rungs", "12,24,36", "--queries", str(queries),
-    ]  # fmt: skip
+    )  # fmt: skip
     assert main(["corpus", "build", *corpus]) == 0
     assert main(["gold", "split", "--queries", str(queries), "--output", str(split)]) == 0
     capsys.readouterr()
     sweep = ["run", "sweep", *corpus, "--plan", str(plan), "--split", str(split)]
-    assert main([*sweep, "--runs-root", str(runs_root), "--json"]) == 0
+    assert main([*sweep, "--runs-root", str(sweep_runs_root), "--json"]) == 0
     selection = tmp_path / "selection.json"
     selection.write_text(capsys.readouterr().out, encoding="utf-8")
-    verdicts = [
-        "run", "verdicts", *corpus, "--plan", str(plan), "--split", str(split),
-        "--selection", str(selection), "--generator", "manual-transcript",
-        "--generator-model", "hosted chat 2026-09-24", "--tokenizer-model", "fake",
-        "--transcript-directory", str(transcripts), "--runs-root", str(runs_root),
-    ]  # fmt: skip
+    return Prepared(tmp_path, corpus, runs_root, split, plan, selection)
+
+
+def committed_runs(runs_root: Path) -> list[Path]:
+    return [path for path in runs_root.iterdir() if path.is_dir()]
+
+
+def trail_lines(runs_root: Path) -> list[dict[str, object]]:
+    (trail,) = runs_root.glob(f"*{PROGRESS_SUFFIX}")
+    return [json.loads(line) for line in trail.read_text(encoding="utf-8").splitlines()]
+
+
+def test_a_manual_run_waits_for_replies_then_commits_the_verdict_table(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    transcripts = prepared.tmp_path / "t"
+    verdicts = prepared.verdicts(
+        "--selection", str(prepared.selection), "--generator", "manual-transcript",
+        "--generator-model", "hosted chat 2026-09-24", "--transcript-directory", str(transcripts),
+        "--runs-root", str(prepared.runs_root),
+    )  # fmt: skip
 
     assert main(verdicts) == verdict_commands.EXIT_AWAITING_REPLIES
-    assert [path for path in runs_root.iterdir() if path.is_dir()] == []
+    assert committed_runs(prepared.runs_root) == []
 
     prompts = (transcripts / "prompts" / "batch-000.md").read_text(encoding="utf-8")
     case_ids = re.findall(r"^## (\S+)$", prompts, re.MULTILINE)
@@ -117,6 +206,168 @@ def test_a_manual_run_waits_for_replies_then_commits_the_verdict_table(
 
     assert main(verdicts) == 0
 
-    (run,) = (path for path in runs_root.iterdir() if path.is_dir())
-    assert (run / "verdict" / "fixture__POINT_LOOKUP__36.parquet").is_file()
+    (run,) = committed_runs(prepared.runs_root)
+    assert (run / "verdict" / TABLE).is_file()
+    per_case = pq.read_table(run / "verdict_per_case" / TABLE).to_pylist()
+    assert len(per_case) == len(case_ids)
     assert "manual-transcript:hosted chat 2026-09-24" in capsys.readouterr().out
+
+
+def test_every_case_a_served_run_answers_is_on_its_trail(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    generator = served_by(monkeypatch, LeavingGenerator())
+
+    assert main(prepared.served("--selection", str(prepared.selection))) == 0
+
+    lines = trail_lines(prepared.runs_root)
+    assert len(lines) == len(generator.prompts)
+    assert {line["arm_cell_id"] for line in lines} == {f"fixture/POINT_LOOKUP/36/{ARM_ID}"}
+    assert "generation trail:" in capsys.readouterr().err
+
+
+def test_a_run_the_generator_walked_out_on_resumes_from_its_trail(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    served_by(monkeypatch, LeavingGenerator(answers_before_leaving=2))
+    with pytest.raises(SystemExit) as walked_out:
+        main(prepared.served("--selection", str(prepared.selection)))
+    assert walked_out.value.code == 2
+    assert "--resume-from" in capsys.readouterr().err
+    (trail,) = prepared.runs_root.glob(f"*{PROGRESS_SUFFIX}")
+    assert len(trail.read_text(encoding="utf-8").splitlines()) == 2
+    assert committed_runs(prepared.runs_root) == []
+    second_runs_root = prepared.tmp_path / "second-runs"
+    second_runs_root.mkdir()
+    generator = served_by(monkeypatch, LeavingGenerator())
+
+    resumed = prepared.served(
+        "--selection", str(prepared.selection), "--resume-from", str(trail),
+        "--runs-root", str(second_runs_root),
+    )  # fmt: skip
+    assert main(resumed) == 0
+
+    (run,) = committed_runs(second_runs_root)
+    case_count = len(pq.read_table(run / "verdict_per_case" / TABLE).to_pylist())
+    assert len(generator.prompts) == case_count - 2
+    assert "2 reused from a trail" in capsys.readouterr().out
+    assert len(trail_lines(second_runs_root)) == case_count
+
+
+def test_resuming_a_manual_transcript_run_is_refused(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trail = prepared.tmp_path / "earlier.progress.jsonl"
+    trail.write_text("", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as refused:
+        main(
+            prepared.verdicts(
+                "--selection",
+                str(prepared.selection),
+                "--generator",
+                "manual-transcript",
+                "--transcript-directory",
+                str(prepared.tmp_path / "t"),
+                "--resume-from",
+                str(trail),
+                "--runs-root",
+                str(prepared.runs_root),
+            )  # fmt: skip
+        )
+
+    assert refused.value.code == 2
+    assert "manual transcript" in capsys.readouterr().err
+
+
+def test_a_class_no_cell_of_which_can_be_scored_is_refused_until_it_is_left_out(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The fixture's PRECEDENT queries are all null, as AIT-LDS's CHAIN queries are all attacks:
+    no verdict row can be written for the class, and the run says so before generating."""
+    generator = served_by(monkeypatch, LeavingGenerator())
+    plan = prepared.plan_file(
+        "mode_e.toml",
+        "corpus_id = 'fixture'\nrung_sizes = [36]\n"
+        "query_classes = ['POINT_LOOKUP', 'PRECEDENT']\n\n"
+        f"[[arms]]\narm_id = '{WITHOUT_RANKED_LIST}'\n",
+    )
+
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served(plan=plan))
+    assert refused.value.code == 2
+    assert "fixture/PRECEDENT/36: no attack" in capsys.readouterr().err
+    assert generator.prompts == []
+
+    assert main(prepared.served("--query-classes", "POINT_LOOKUP", plan=plan)) == 0
+    assert "narrowed by --query-classes to ['POINT_LOOKUP']" in capsys.readouterr().err
+
+
+def test_query_classes_never_widen_the_plan(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served("--selection", str(prepared.selection), "--query-classes", "CHAIN"))
+
+    assert refused.value.code == 2
+    assert "never widens" in capsys.readouterr().err
+
+
+def test_a_selection_closed_on_another_split_is_refused(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = json.loads(prepared.selection.read_text(encoding="utf-8"))
+    elsewhere = prepared.selection_file("elsewhere.json", document | {"split_digest": "0" * 64})
+
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served("--selection", str(elsewhere)))
+
+    assert refused.value.code == 2
+    assert "split_digest" in capsys.readouterr().err
+
+
+def test_a_selection_closed_on_another_mode_r_plan_is_refused(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    widened = prepared.plan_file(
+        "widened.toml",
+        prepared.plan.read_text(encoding="utf-8") + "options = [{ window_size = 3 }]\n",
+    )
+
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served("--selection", str(prepared.selection), plan=widened))
+
+    assert refused.value.code == 2
+    assert "plan_digest" in capsys.readouterr().err
+
+
+def test_a_mode_e_plan_reads_no_selection_so_its_plan_is_not_compared(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served_by(monkeypatch, LeavingGenerator())
+    plan = prepared.plan_file(
+        "mode_e.toml",
+        "corpus_id = 'fixture'\nrung_sizes = [36]\nquery_classes = ['POINT_LOOKUP']\n\n"
+        f"[[arms]]\narm_id = '{WITHOUT_RANKED_LIST}'\n",
+    )
+
+    assert main(prepared.served("--selection", str(prepared.selection), plan=plan)) == 0
+
+
+def test_an_unpinned_selection_is_read_only_when_that_is_asked_for(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Selections printed before the pin existed are still usable, and never silently."""
+    served_by(monkeypatch, LeavingGenerator())
+    document = json.loads(prepared.selection.read_text(encoding="utf-8"))
+    unpinned = prepared.selection_file(
+        "unpinned.json", {"reported": document["reported"], "selected": document["selected"]}
+    )
+
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served("--selection", str(unpinned)))
+    assert refused.value.code == 2
+    assert "corpus_id, plan_digest, split_digest" in capsys.readouterr().err
+
+    assert main(prepared.served("--selection", str(unpinned), "--allow-unpinned-selection")) == 0
+    assert "--allow-unpinned-selection" in capsys.readouterr().err

@@ -23,6 +23,10 @@
 #   agent_prompt            agent-prompt-v1: the wording the agent is shown (`domain/agents.py`,
 #                           AGENT_PROMPT_ID). The arms refuse any other, so a change of wording is
 #                           a new plan and a new config hash rather than a silent pool.
+#   agent_reasoning_effort  none: Qwen3's thinking off for the loop. Measured on this box on
+#                           2026-09-24, one call took 48 s thinking and 3 s not; eighty calls a
+#                           query would take over an hour thinking. Recorded in the options, so a
+#                           thinking run is a different configuration.
 #   context_window_tokens   32768, as for A0. The loop stops, as if its call budget had run out,
 #                           before a call would not fit this less `generator.max_output_tokens`.
 #   generator_model         the tokeniser the conversation is counted with, and each event A6's
@@ -41,11 +45,11 @@ options = [
 [[arms]]
 arm_id = "a5_text_to_query"
 options = [
-  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
+  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", agent_reasoning_effort = "none", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
 ]
 
 [[arms]]
 arm_id = "a6_agent_bm25"
 options = [
-  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
+  { agent_model = "qwen3-8b", agent_prompt = "agent-prompt-v1", agent_reasoning_effort = "none", context_window_tokens = 32768, generator_model = "Qwen/Qwen3-8B" },
 ]

@@ -13,6 +13,7 @@ not its reading of the evidence.
 
 from __future__ import annotations
 
+import hashlib
 import typing
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
@@ -70,6 +71,12 @@ class Prompt:
     def full_text(self) -> str:
         """Both parts as one text, for a transcript pasted by hand and for counting tokens."""
         return f"{self.system_text}\n\n{self.user_text}"
+
+
+def digest_of_prompt(prompt: Prompt) -> str:
+    """The exact text a generator reads, as one value: a reply belongs to this text and no other,
+    whether it was pasted by hand or kept on a generation trail."""
+    return hashlib.sha256(prompt.full_text.encode("utf-8")).hexdigest()
 
 
 def verdict_schema_block() -> str:

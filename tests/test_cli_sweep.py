@@ -279,6 +279,143 @@ def test_a_closed_selection_read_back_is_reported_again_without_selecting(
     assert (run / "per_query" / "fixture__POINT_LOOKUP__36.parquet").is_file()
 
 
+def _selected_to(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    destination: Path,
+) -> dict[str, object]:
+    """Selects, writes what `--json` printed to `destination`, and returns it."""
+    assert main(_sweep(prepared, plan_path, "--json")) == 0
+    printed = capsys.readouterr().out
+    destination.write_text(printed, encoding="utf-8")
+    document: dict[str, object] = json.loads(printed)
+    return document
+
+
+def _report_again(
+    prepared: Mapping[str, Path], plan_path: Path, selection: Path, *extra: str
+) -> list[str]:
+    """A second report goes to a runs root of its own: run identifiers are the second a run
+    started, and a test starts both within one."""
+    second_runs_root = prepared["runs_root"].parent / "second-runs"
+    second_runs_root.mkdir(exist_ok=True)
+    return _sweep(
+        prepared,
+        plan_path,
+        "--report",
+        "--json",
+        "--selection",
+        str(selection),
+        "--runs-root",
+        str(second_runs_root),
+        *extra,
+    )
+
+
+def test_a_selection_records_the_corpus_plan_and_split_it_was_closed_on(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    selected = _selected_to(prepared, plan_path, capsys, tmp_path / "selection.json")
+
+    assert selected["corpus_id"] == "fixture"
+    assert len(str(selected["plan_digest"])) == 64
+    assert len(str(selected["split_digest"])) == 64
+
+
+def test_a_plan_reworded_but_not_changed_keeps_its_selection(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The digest is of the parsed plan, so a comment or a reformatted table is the same plan."""
+    selection = tmp_path / "selection.json"
+    _selected_to(prepared, plan_path, capsys, selection)
+    reworded = tmp_path / "reworded.toml"
+    reworded.write_text(
+        "# the same plan, said differently\n"
+        'rung_sizes = [ 36 ]\ncorpus_id = "fixture"\nquery_classes = ["POINT_LOOKUP"]\n\n'
+        f'[[arms]]\narm_id = "{ARM_ID}"\n'
+        "options = [\n  { window_size = 2 },\n  { window_size = 10 },\n]\n",
+        encoding="utf-8",
+    )
+
+    assert main(_report_again(prepared, reworded, selection)) == 0
+
+
+def test_a_selection_closed_on_another_plan_is_refused(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A plan offering other configurations is another sweep: its winner was never among them."""
+    selection = tmp_path / "selection.json"
+    _selected_to(prepared, plan_path, capsys, selection)
+    changed = tmp_path / "changed.toml"
+    changed.write_text(
+        plan_path.read_text(encoding="utf-8").replace("window_size = 10", "window_size = 12"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as refused:
+        main(_report_again(prepared, changed, selection))
+
+    assert refused.value.code == 2
+    assert "plan_digest" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("key", "value"), [("split_digest", "0" * 64), ("corpus_id", "ait_lds")])
+def test_a_selection_closed_on_another_split_or_corpus_is_refused(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    key: str,
+    value: str,
+) -> None:
+    selection = tmp_path / "selection.json"
+    selected = _selected_to(prepared, plan_path, capsys, selection)
+    selection.write_text(json.dumps(selected | {key: value}), encoding="utf-8")
+
+    with pytest.raises(SystemExit) as refused:
+        main(_report_again(prepared, plan_path, selection))
+
+    assert refused.value.code == 2
+    assert f"{key} {value}" in capsys.readouterr().err
+
+
+def test_an_unpinned_selection_is_reported_only_when_asked_and_stays_unpinned(
+    prepared: Mapping[str, Path],
+    plan_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A selection printed before the pin existed: read with the flag, said so on stderr, and
+    never pinned on the way out, because nothing proves which plan and split it was closed on."""
+    selection = tmp_path / "selection.json"
+    selected = _selected_to(prepared, plan_path, capsys, selection)
+    selection.write_text(
+        json.dumps({"reported": False, "selected": selected["selected"]}), encoding="utf-8"
+    )
+
+    with pytest.raises(SystemExit) as refused:
+        main(_report_again(prepared, plan_path, selection))
+    assert refused.value.code == 2
+    assert "records no corpus_id, plan_digest, split_digest" in capsys.readouterr().err
+
+    assert main(_report_again(prepared, plan_path, selection, "--allow-unpinned-selection")) == 0
+    captured = capsys.readouterr()
+    assert "--allow-unpinned-selection" in captured.err
+    reported = json.loads(captured.out)
+    assert reported["reported"] is True
+    assert not {"corpus_id", "plan_digest", "split_digest"} & set(reported)
+
+
 def test_a_selection_file_without_report_is_refused(
     prepared: Mapping[str, Path],
     plan_path: Path,

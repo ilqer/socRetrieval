@@ -22,7 +22,6 @@ path is given, so the counts are measured, in the units of the tokeniser named f
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -31,9 +30,9 @@ from bakeoff.application.ports import TokenCounter
 from bakeoff.domain.errors import (
     AwaitingManualResponseError,
     InvalidConfigurationError,
-    VerdictSchemaViolationError,
+    MalformedTranscriptError,
 )
-from bakeoff.domain.prompts import Prompt
+from bakeoff.domain.prompts import Prompt, digest_of_prompt
 from bakeoff.domain.queries import EvaluationQuery
 from bakeoff.domain.verdicts import GenerationResult
 
@@ -103,14 +102,14 @@ class ManualTranscriptGenerator:
         try:
             replies = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as malformed:
-            raise VerdictSchemaViolationError(f"{path} is not valid JSON: {malformed}") from None
+            raise MalformedTranscriptError(f"{path} is not valid JSON: {malformed}") from None
         if not isinstance(replies, dict):
-            raise VerdictSchemaViolationError(f"{path} holds {{case id: reply text}}")
+            raise MalformedTranscriptError(f"{path} holds {{case id: reply text}}")
         reply = replies.get(case_id)
         if reply is None:
             return None
         if not isinstance(reply, str):
-            raise VerdictSchemaViolationError(
+            raise MalformedTranscriptError(
                 f"{path}: the reply to {case_id} is pasted as text, the whole reply"
             )
         return reply
@@ -139,5 +138,4 @@ class ManualTranscriptGenerator:
 
 
 def case_id_of(query: EvaluationQuery, prompt: Prompt) -> str:
-    digest = hashlib.sha256(prompt.full_text.encode("utf-8")).hexdigest()[:CASE_DIGEST_LENGTH]
-    return f"{query.query_id}#{digest}"
+    return f"{query.query_id}#{digest_of_prompt(prompt)[:CASE_DIGEST_LENGTH]}"
