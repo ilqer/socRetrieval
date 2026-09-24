@@ -32,8 +32,9 @@ ORACLE_ARM_ID = "c0_oracle"
 
 GOLD_SCORE = 1.0
 """Gold is a set, not a ranking. Every member is equally the answer, so they share one score:
-ordering them by anything would be a retrieval signal invented here and nowhere in the ground
-truth, and an oracle that ranked gold badly would stop being the ceiling for nDCG."""
+scoring one above another would be a retrieval signal invented here and nowhere in the ground
+truth, and an oracle that ranked gold badly would stop being the ceiling for nDCG. The order the
+members are listed in is gold's own coverage order, which reads nothing but gold's groups."""
 
 
 class OracleArm:
@@ -68,8 +69,9 @@ class OracleArm:
         # a cache keyed on the query alone would survive into the next rung and be wrong there.
         gold = compute_gold(query, self._events)
         # Cut at depth like every other arm. Handing back the whole gold set would measure an
-        # unlimited oracle against arms held to their top k.
-        found = gold.event_ids[:depth]
+        # unlimited oracle against arms held to their top k. Cut in coverage order, not time order:
+        # the list is then the ceiling for step and incident recall too (`GoldSet`).
+        found = gold.event_ids_in_coverage_order()[:depth]
         elapsed_seconds = self._clock.monotonic_seconds() - started_at
         return RetrievalResult(
             query_id=query.query_id,

@@ -18,7 +18,7 @@ from bakeoff.adapters.system_clock import SystemClock
 from bakeoff.application.arm_registry import ArmDependencies, is_registered
 from bakeoff.application.ports import LexicalIndex, VectorIndex
 from bakeoff.domain.errors import IndexBuildError
-from bakeoff.domain.events import CorpusSlice
+from bakeoff.domain.events import CorpusSlice, NormalizedEvent
 from bakeoff.domain.protocol import ProtocolConstants, ProtocolValue
 from bakeoff.domain.queries import QueryClass, SeedIncident
 from event_builders import make_event
@@ -49,9 +49,11 @@ def no_vector_index(_options: Mapping[str, ProtocolValue]) -> VectorIndex:
     raise AssertionError("the oracle builds no index; it is handed the answer")
 
 
-def dependencies_of(protocol: ProtocolConstants) -> ArmDependencies:
+def dependencies_of(
+    protocol: ProtocolConstants, events: tuple[NormalizedEvent, ...] = EVENTS
+) -> ArmDependencies:
     store = InMemoryEventStore()
-    store.write(SLICE, EVENTS)
+    store.write(SLICE, events)
     return ArmDependencies(
         protocol=protocol,
         event_store=store,
@@ -112,6 +114,31 @@ def test_a_chain_retrieves_the_seed_run_in_time_order(protocol: ProtocolConstant
     result = arm.retrieve(query, depth=10)
 
     assert result.ranked_event_ids == ("e1", "e2")
+
+
+def test_a_chain_cut_at_depth_reaches_every_step_before_a_second_event_of_any(
+    protocol: ProtocolConstants,
+) -> None:
+    """The ceiling for step recall at every depth. Cut in time order, a long first step filled
+    the whole list: on AIT-LDS the oracle's step recall at 10 was 0.125 (one step of eight), below
+    BM25 and the time-proximity baseline (run-20260924T040239Z)."""
+    long_first_step = (
+        make_event("s1", "09:00:00", run_id="r1", step_label="T1"),
+        make_event("s2", "09:00:01", run_id="r1", step_label="T1"),
+        make_event("s3", "09:00:02", run_id="r1", step_label="T1"),
+        make_event("s4", "09:05:00", run_id="r1", step_label="T2"),
+        make_event("s5", "09:09:00", run_id="r1", step_label="T3"),
+    )
+    arm = OracleArm(dependencies_of(protocol, long_first_step), {})
+    arm.index(SLICE)
+    query = make_query(
+        "q7",
+        QueryClass.CHAIN,
+        seed=SeedIncident(run_id="r1", event_ids=("s1",), step_labels=("T1", "T2", "T3")),
+    )
+
+    assert arm.retrieve(query, depth=3).ranked_event_ids == ("s1", "s4", "s5")
+    assert arm.retrieve(query, depth=10).ranked_event_ids == ("s1", "s4", "s5", "s2", "s3")
 
 
 def test_a_null_query_retrieves_nothing(protocol: ProtocolConstants) -> None:
