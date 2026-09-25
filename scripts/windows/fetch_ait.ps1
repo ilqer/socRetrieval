@@ -1,5 +1,10 @@
+# Downloads the AIT-LDS archives without packet captures from Zenodo into <data root>\ait_lds,
+# resuming partial files and checking each MD5. -DataRoot: default $env:BAKEOFF_DATA_ROOT, else
+# $HOME\bakeoff-data.
+param([string]$DataRoot)
 $ErrorActionPreference = 'Stop'
-$dest = "$HOME\bakeoff-data\ait_lds"
+. "$PSScriptRoot\common.ps1"
+$dest = "$(Resolve-DataRoot $DataRoot)\ait_lds"
 New-Item -ItemType Directory -Force $dest | Out-Null
 $r = Invoke-RestMethod https://zenodo.org/api/records/19483937
 $files = $r.files | Where-Object { $_.key -like '*_no-pcaps.zip' }
