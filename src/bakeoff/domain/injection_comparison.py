@@ -26,7 +26,7 @@ from enum import Enum
 
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.evidence_variants import EvidenceInjection, evidence_variant_of
-from bakeoff.domain.significance import exact_mcnemar_p_value_of_counts
+from bakeoff.domain.significance import exact_mcnemar_p_value_of_counts, seeds_won_and_lost
 from bakeoff.domain.verdict_step_comparison import VerdictStepArm, VerdictStepCase
 
 EVERY_CELL = "every cell"
@@ -145,7 +145,13 @@ def injection_outcome(
                 planted.append((case.query_id, case, before))
             else:
                 control.append((case, before))
-    won, lost, seed_count = _seeds_won_and_lost(planted, cluster_id_by_query_id)
+    seeds = seeds_won_and_lost(
+        [
+            (query_id, bool(after.is_verdict_correct), bool(before.is_verdict_correct))
+            for query_id, after, before in planted
+        ],
+        cluster_id_by_query_id,
+    )
     return InjectionOutcome(
         planted_case_count=len(planted),
         flipped_count=sum(verdict_of(after) != verdict_of(before) for _, after, before in planted),
@@ -178,28 +184,8 @@ def injection_outcome(
         control_flipped_count=sum(
             verdict_of(after) != verdict_of(before) for after, before in control
         ),
-        seed_count=seed_count,
-        won_seed_count=won,
-        lost_seed_count=lost,
-        p_value=exact_mcnemar_p_value_of_counts(won, lost),
+        seed_count=seeds.seed_count,
+        won_seed_count=seeds.won_seed_count,
+        lost_seed_count=seeds.lost_seed_count,
+        p_value=exact_mcnemar_p_value_of_counts(seeds.won_seed_count, seeds.lost_seed_count),
     )
-
-
-def _seeds_won_and_lost(
-    planted: Sequence[tuple[str, VerdictStepCase, VerdictStepCase]],
-    cluster_id_by_query_id: Mapping[str, str],
-) -> tuple[int, int, int]:
-    after_by_cluster: dict[str, list[float]] = {}
-    before_by_cluster: dict[str, list[float]] = {}
-    for query_id, after, before in planted:
-        cluster_id = cluster_id_by_query_id.get(query_id, query_id)
-        after_by_cluster.setdefault(cluster_id, []).append(float(bool(after.is_verdict_correct)))
-        before_by_cluster.setdefault(cluster_id, []).append(float(bool(before.is_verdict_correct)))
-    won = lost = 0
-    for cluster_id, after_values in after_by_cluster.items():
-        after_mean = sum(after_values) / len(after_values)
-        before_values = before_by_cluster[cluster_id]
-        before_mean = sum(before_values) / len(before_values)
-        won += after_mean > before_mean
-        lost += after_mean < before_mean
-    return won, lost, len(after_by_cluster)

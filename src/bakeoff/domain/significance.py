@@ -245,6 +245,36 @@ def exact_mcnemar_p_value(cell: CellMeasurements, arm_id: str, against_arm_id: s
     return exact_mcnemar_p_value_of_counts(won, lost)
 
 
+@dataclass(frozen=True, slots=True)
+class SeedsWonAndLost:
+    seed_count: int
+    won_seed_count: int
+    """Seeds where the first side was right more often than the second."""
+    lost_seed_count: int
+
+
+def seeds_won_and_lost(
+    outcomes: Sequence[tuple[str, bool, bool]], cluster_id_by_query_id: Mapping[str, str]
+) -> SeedsWonAndLost:
+    """Each (query id, first side right, second side right), paraphrases averaged into their seed
+    first (protocol 4.4), then counted as a win, a loss or a tie for the first side."""
+    first_by_cluster: dict[str, list[float]] = {}
+    second_by_cluster: dict[str, list[float]] = {}
+    for query_id, is_first_right, is_second_right in outcomes:
+        cluster_id = cluster_id_by_query_id.get(query_id, query_id)
+        first_by_cluster.setdefault(cluster_id, []).append(float(is_first_right))
+        second_by_cluster.setdefault(cluster_id, []).append(float(is_second_right))
+    won = lost = 0
+    for cluster_id, first_values in first_by_cluster.items():
+        first_mean = mean(first_values)
+        second_mean = mean(second_by_cluster[cluster_id])
+        won += first_mean > second_mean
+        lost += first_mean < second_mean
+    return SeedsWonAndLost(
+        seed_count=len(first_by_cluster), won_seed_count=won, lost_seed_count=lost
+    )
+
+
 def exact_mcnemar_p_value_of_counts(won: int, lost: int) -> float:
     """Two-sided exact McNemar from the discordant counts alone: clusters one arm won, and lost."""
     return _two_sided_binomial_p_value(successes=min(won, lost), trials=won + lost)
