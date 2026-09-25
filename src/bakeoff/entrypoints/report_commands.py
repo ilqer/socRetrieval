@@ -2,7 +2,9 @@
 mode E, from one or more committed runs. `bakeoff report verdict-steps` sets verdict runs side by
 side that differ in the verdict step (prompt, model, reasoning) rather than in retrieval.
 `bakeoff report injection` pairs runs with a payload planted in the evidence against the same run
-without it, case by case (`domain/injection_comparison.py`).
+without it, case by case (`domain/injection_comparison.py`). `bakeoff report threshold` scores
+verdict runs again with a threshold on `malicious_probability` learned from the labels
+(`domain/verdict_threshold.py`).
 
 Reads what a run committed, decides every cell with the paired tests, and writes Markdown. Nothing
 is measured again, so it runs on the laptop as well as the box, against a copy of the run
@@ -16,6 +18,7 @@ from pathlib import Path
 
 from bakeoff.adapters.markdown_decision_tables import render_decision_tables
 from bakeoff.adapters.markdown_injection_tables import render_injection_tables
+from bakeoff.adapters.markdown_threshold_tables import render_threshold_tables
 from bakeoff.adapters.markdown_verdict_step_tables import render_verdict_step_tables
 from bakeoff.adapters.markdown_verdict_tables import render_verdict_decision_tables
 from bakeoff.adapters.query_record import read_query_file
@@ -33,6 +36,7 @@ from bakeoff.domain.evidence_variants import EVIDENCE_INJECTIONS
 from bakeoff.domain.injection_comparison import compare_injections
 from bakeoff.domain.significance import SignificanceSettings
 from bakeoff.domain.verdict_step_comparison import VerdictStepArm, compare_verdict_steps
+from bakeoff.domain.verdict_threshold import learn_thresholds
 from bakeoff.entrypoints.compose import Composition
 from bakeoff.entrypoints.listed_arguments import comma_separated
 
@@ -107,6 +111,21 @@ def register_report_commands(
         help="repeatable; only these arms of each run (default: every arm)",
     )
     injection.set_defaults(run=_injection)
+
+    threshold = actions.add_parser(
+        "threshold",
+        help="score verdict runs again with a threshold on malicious_probability learned from "
+        "the labels, cross-fitted by seed",
+    )
+    _add_report_arguments(threshold)
+    threshold.add_argument(
+        "--arm-id",
+        dest="arm_ids",
+        action="append",
+        default=None,
+        help="repeatable; only these arms of each run (default: every arm)",
+    )
+    threshold.set_defaults(run=_threshold)
 
 
 def _add_report_arguments(parser: argparse.ArgumentParser) -> None:
@@ -242,6 +261,39 @@ def _injection(_composition: Composition, arguments: argparse.Namespace) -> int:
         )
     print(f"written: {arguments.output}")
     return 0
+
+
+def _threshold(_composition: Composition, arguments: argparse.Namespace) -> int:
+    run_directories: list[Path] = arguments.run_directories
+    arm_ids: list[str] | None = arguments.arm_ids
+    arms = [arm for directory in run_directories for arm in _selected_arms(directory, arm_ids)]
+    cluster_id_by_query_id = {
+        query.query_id: query.cluster_id for query in read_query_file(arguments.queries)
+    }
+    cells = learn_thresholds(arms, cluster_id_by_query_id)
+    markdown = render_threshold_tables(cells, [directory.name for directory in run_directories])
+    arguments.output.write_text(markdown, encoding="utf-8", newline="\n")
+    for cell in cells:
+        for row in cell.rows:
+            label = (
+                f"{row.arm.run_id}:{row.arm.arm_id} "
+                f"{cell.corpus_id}/{cell.query_class.value}/{cell.rung_size}"
+            )
+            if row.learned is None:
+                print(f"{label}  no threshold: {row.unfitted_reason}")
+            else:
+                print(
+                    f"{label}  FN {_rate_summary(row.own.false_negative_rate)} -> "
+                    f"{_rate_summary(row.learned.false_negative_rate)}, FP "
+                    f"{_rate_summary(row.own.false_positive_rate)} -> "
+                    f"{_rate_summary(row.learned.false_positive_rate)}"
+                )
+    print(f"written: {arguments.output}")
+    return 0
+
+
+def _rate_summary(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{rate:.3f}"
 
 
 def _selected_arms(directory: Path, arm_ids: list[str] | None) -> list[VerdictStepArm]:
