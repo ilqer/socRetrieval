@@ -639,3 +639,29 @@ def test_a_cell_without_some_queries_takes_each_mean_again_over_the_rest() -> No
     assert arm.mean_by_metric_name == {"mrr": 1.0, "recall_at_10": 1.0}
     assert arm.value_by_query_id_by_metric_name["mrr"] == {"PL-1": 1.0}
     assert (arm.p95_latency_ms, arm.index_build_seconds) == (4.0, 0.5)
+
+
+def test_a_mean_with_no_values_left_to_take_again_is_refused_not_kept() -> None:
+    cell = RecordedCell(
+        corpus_id="fixture",
+        query_class=QueryClass.POINT_LOOKUP,
+        rung_size=36,
+        arms=(
+            RecordedArm(
+                arm_id="a1_bm25",
+                mean_by_metric_name={"mrr": 0.5, "recall_at_10": 0.5},
+                p95_latency_ms=4.0,
+                index_build_seconds=0.5,
+                value_by_query_id_by_metric_name={"mrr": {"PL-1": 1.0, "PL-2": 0.0}},
+            ),
+        ),
+        manifest=MANIFEST,
+    )
+
+    with pytest.raises(InvalidConfigurationError, match="recall_at_10"):
+        without_queries(cell, {"PL-2"})
+    with pytest.raises(InvalidConfigurationError, match="every query"):
+        without_queries(
+            replace(cell, arms=(replace(cell.arms[0], mean_by_metric_name={"mrr": 0.5}),)),
+            {"PL-1", "PL-2"},
+        )
