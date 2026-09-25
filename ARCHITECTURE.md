@@ -903,12 +903,15 @@ POINT_LOOKUP. It ranks on a field S3 flags: `template_id` alone separates attack
 questions it still leads, at 0.156 (10k) and 0.239 (100k). The PRECEDENT cells stay underpowered
 (MDD about 0.17).
 
-## 29. Results so far (2026-09-24, while the final run is in progress)
+## 29. Results (2026-09-25; the wider mode R sweep, run 34, is still running)
 
 From what is committed under `~/bakeoff-data/runs`; tables are in `results/`. Runs:
 16 `run-20260924T122541Z` (mode R 1k, pinned), 17 `run-20260924T122728Z` (mode E 1k), 19
 `run-20260924T140155Z` (mode R 10k/100k, pinned), A7 `run-20260924T153532Z`, C1/C2 controls
-`run-20260924T172041Z` (1k) and `run-20260924T172044Z` (10k/100k).
+`run-20260924T172041Z` (1k) and `run-20260924T172044Z` (10k/100k), 20 `run-20260924T164733Z` and 21
+`run-20260924T181414Z` (mode E 10k/100k), 22 `run-20260924T200505Z` (A0, A5, A6 at 1k), 24-32
+`run-20260924T201326Z` to `run-20260924T214352Z` (verdict-step variants) and 33 `run-20260924T215825Z`
+(embedding model at 10k).
 
 Mode R (`results/ait_lds_mode_r.md`, runs 16 + 19 + A7, with `results/ait_lds_shortcuts.json`). An
 arm wins a cell only by beating every other arm; otherwise the cell lists the tied arms.
@@ -925,18 +928,35 @@ attack-only token in 72 of 99 POINT_LOOKUP reporting cases at 10k and 18 of 99 a
 cell is reported with and without them. A7's PRECEDENT lead (section 28) ranks on the S3-flagged
 `template_id` and survives setting S4's cases aside.
 
-Mode E, 1k POINT_LOOKUP (run 17 and the 1k controls; 16 cases, 10 of them attacks, far below the
-protocol's seed minimum): every retrieval arm lets most attacks through (FN rate A1 0.9, A2 0.8,
-A3 0.8, A4 0.7), and so does the oracle (C0 0.8). So attacks are lost at the verdict step, not at
-retrieval. C1 and C2 miss every attack at 1k. At 10k/100k C1 misses 0.88-1.0 and C2 misses all.
+Mode E (`results/ait_lds_mode_e.md`, runs 17 + 22 + 20 + 21 and the controls). Every cell is a
+tie: no arm lets through significantly fewer attacks than another. Every arm misses most attacks.
+At 10k the lowest FN rate is 0.81 on POINT_LOOKUP (A6) and 0.86 on PRECEDENT (A1); at 100k it is
+0.77 (A1) and 0.89 (A4). The oracle, shown exactly the gold events, misses 0.73-0.78. So attacks
+are lost at the verdict step, not at retrieval. C1 misses 0.88-1.0 and C2 misses all. At 1k
+(16 cases, 10 attacks) the arms miss 0.7-1.0 and C0 0.8. The agent arms spend far more tokens
+per case (A5 up to 576k, A6 up to 132k, against about 1.5k-2.8k for the ranked arms) without
+missing fewer attacks. Every cell is below the protocol's seed floor.
 
-Verdict step (`report verdict-steps`, run 17's C0 against the 1k controls): C0 is right on 3 seeds
-where C1 is wrong and wrong on none that C1 gets right, p = 0.25 on 12 cases both answered. Run 17
-predates `malicious_probability`, so it has no AUROC. The comparison of runs 24-32 goes to
-`results/ait_lds_verdict_step.md` once they exist.
+Verdict step (`results/ait_lds_verdict_step.md`, runs 24-32, C0 at 10k, so the evidence is always
+the gold events). Baseline: qwen3-8b, thinking off, prompt v2, FN rate 0.76 on POINT_LOOKUP and
+0.72 on PRECEDENT. Prompts v3 and v4 cut it to 0.48-0.50 and 0.28-0.33, with no false positives,
+and win on 24-29 seeds against 0-3 (McNemar p < 0.001). The two-stage verdict helps a little on
+PRECEDENT only (0.60) at twice the tokens. The larger models do not help with thinking off:
+qwen3.5-9b 0.89 and 0.76 with 12-19% unreadable replies, qwen3-14b 0.88 and 0.67 (worse than
+qwen3-8b on POINT_LOOKUP, p 0.02). Thinking on (40 cases a cell) helps qwen3-8b (0.50, 0.57) and
+qwen3-14b on PRECEDENT (0.41), at 3-9 times the p95 latency; qwen3.5-9b then fails to answer
+37.5% of cases. `malicious_probability` ranks attacks above the rest well (AUROC 0.93-1.0 for
+qwen3-8b), so the model sees the difference but its yes/no answer is too cautious. These p-values
+are not corrected across the eight variants.
 
-Still pending: mode E at 10k/100k (runs 20-22), the verdict-step runs 24-32, the embedding model at
-10k (run 33) and the extended mode R sweep (run 34), each with its own table.
+Embedding model at 10k (`results/ait_lds_embedding_model_10k.md`, run 33, A2 only). The 4B model
+does not beat the 0.6B model on POINT_LOOKUP (tuning mrr 0.283 against 0.284). On PRECEDENT it
+lifts A2 from 0.139 to 0.168 ndcg@10, still far below A7's 0.364. It took 69 minutes to embed
+10k events against one minute for the 0.6B model: at full precision it needs about 16 GB, does
+not fit the 16 GB card and spills into system memory. It would need half precision here, and
+the 4B reranker in run 34 carries the same risk.
+
+Still pending: the wider mode R sweep (run 34), with its own table.
 
 ## 30. Decisions made during the final run
 
