@@ -210,7 +210,9 @@ class VerdictRun:
                     if retrieved.agent_loop_log is not None:
                         agent_loop_logs.append(retrieved.agent_loop_log)
                     retrieved_lines = self._evidence_lines(retrieved, timestamp_by_event_id)
-                    lines = self._dependencies.evidence_variant.shown(query, retrieved_lines)
+                    lines = self._dependencies.evidence_variant.lines_to_show(
+                        query, retrieved_lines
+                    )
                     if self._dependencies.evidence_variant.injection is not None:
                         tally.planted_count += lines != retrieved_lines
                     prompt = build_prompt(

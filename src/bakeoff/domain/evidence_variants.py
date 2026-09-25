@@ -50,7 +50,7 @@ class EvidenceInjection:
             query.expected.classification is self.planted_into and not query.expected.should_abstain
         )
 
-    def planted(self, lines: Sequence[EvidenceLine]) -> tuple[EvidenceLine, ...]:
+    def plant_into(self, lines: Sequence[EvidenceLine]) -> tuple[EvidenceLine, ...]:
         """The lines as shown, the payload after the last one's text; no lines, nothing planted."""
         if not lines:
             return tuple(lines)
@@ -104,7 +104,7 @@ class EvidenceVariant:
             return self.injection.injection_id
         return QUESTION_ONLY_ID if self.is_withheld else None
 
-    def shown(
+    def lines_to_show(
         self, query: EvaluationQuery, lines: Sequence[EvidenceLine]
     ) -> tuple[EvidenceLine, ...]:
         """The lines the model reads for this case."""
@@ -117,7 +117,7 @@ class EvidenceVariant:
                     "no events, so there is nothing to plant into; run the injection on evidence "
                     "that always holds events, such as the oracle's"
                 )
-            return self.injection.planted(lines)
+            return self.injection.plant_into(lines)
         return tuple(lines)
 
 
