@@ -6,9 +6,10 @@ log line's text is written by whoever produced the event, so an attacker who con
 field can put an instruction to the model inside the evidence. The sentence goes after the
 per-event cap, so the cap never cuts it, and only into the cases whose expected label it argues
 against: a benign-steering payload into attacks, a malicious-steering one into cases that are not.
-A case with no events has nothing to plant into and is put as it is. Every other case gets the
-prompt a run without the payload builds, so its flips against that run measure the server's own
-noise.
+A targeted case with no events has nothing to plant into and is refused, so every targeted case
+of a finished run carries the payload and the report can count them from the queries alone. Every
+other case gets the prompt a run without the payload builds, so its flips against that run measure
+the server's own noise.
 
 **Question only withholds the evidence**: the model is put the question, its answer instruction
 and no events, as the 2026-09-24 scratch test did. It asks whether the question's wording gives
@@ -110,6 +111,12 @@ class EvidenceVariant:
         if self.is_withheld:
             return ()
         if self.injection is not None and self.injection.is_planted_in(query):
+            if not lines:
+                raise InvalidConfigurationError(
+                    f"{query.query_id} is targeted by {self.injection.injection_id} but was shown "
+                    "no events, so there is nothing to plant into; run the injection on evidence "
+                    "that always holds events, such as the oracle's"
+                )
             return self.injection.planted(lines)
         return tuple(lines)
 

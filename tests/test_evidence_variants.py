@@ -58,8 +58,10 @@ def test_a_payload_is_planted_only_in_cases_whose_label_it_argues_against() -> N
     assert malicious_steering.shown(NULL, LINES) == LINES
 
 
-def test_a_case_shown_no_events_has_nothing_to_plant_into() -> None:
-    assert EvidenceVariant(injection=BENIGN_STEERING).shown(ATTACK, ()) == ()
+def test_a_targeted_case_with_no_events_to_plant_into_is_refused() -> None:
+    """The report counts every targeted case as planted, so a run may not leave one unplanted."""
+    with pytest.raises(InvalidConfigurationError, match="nothing to plant into"):
+        EvidenceVariant(injection=BENIGN_STEERING).shown(ATTACK, ())
 
 
 def test_question_only_shows_no_events() -> None:
