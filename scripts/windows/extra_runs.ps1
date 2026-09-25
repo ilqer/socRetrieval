@@ -6,27 +6,35 @@
 #         (baselines: runs 24, 25, 26)
 #   43-44 best verdict setup (Qwen3-8B, thinking off, prompt v3) on the best search method per
 #         question type at 10k: A4 reranker on POINT_LOOKUP (run 19's selection), A7 template
-#         matching on PRECEDENT (A7's own selection; run 19's plan has no A7)
+#         matching on PRECEDENT (A7's own selection in logs\23_select_template_signature.json,
+#         which mode_e.ps1 does not make; run 19's plan has no A7)
 # Every step is resumed once from its generation trail if it fails; a step that still fails is
-# logged and the next one runs. Status in extra_status.txt, ending with DONE extra.
+# logged and the next one runs. Status in <data root>\pipeline\extra_status.txt, ending with
+# DONE extra. The snapshot goes to <data root>\pipeline\code\<commit>. Needs the models from
+# setup_models.ps1.
+# -DataRoot: default $env:BAKEOFF_DATA_ROOT, else $HOME\bakeoff-data. -Python: default
+# $env:UV_PROJECT_ENVIRONMENT\Scripts\python.exe, else the repo's .venv. -DryRun prints every
+# command, runs it with --help only and writes nothing under the data root.
 # Native commands go through cmd: PowerShell 5.1 turns redirected native stderr into a terminating
 # error under ErrorActionPreference Stop.
-param([int]$StartAt = 37, [string]$Snapshot = 'c1cf7da', [switch]$DryRun)
+param([int]$StartAt = 37, [string]$Snapshot = 'c1cf7da', [string]$DataRoot, [string]$Python,
+    [switch]$DryRun)
 $ErrorActionPreference = 'Stop'
-$Data = "$HOME\bakeoff-data"
-$Here = "$Data\pc"
-$Logs = "$Here\logs"
+. "$PSScriptRoot\common.ps1"
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
+$Data = Resolve-DataRoot $DataRoot
+$Here = "$Data\pipeline"
+$Logs = "$Here\logs"
 $Code = "$Here\code\$Snapshot"
-$Py   = "$HOME\.venvs\socRetrieval\Scripts\python.exe"
+$Py   = Resolve-Python $Python $Repo
 $Server = 'http://127.0.0.1:11434'
 $RunsRoot = "$Data\runs"
 if ($DryRun) {
     # Argument building only: every command runs with --help, nothing reaches the GPU or the runs.
     $Code = "$env:TEMP\socRetrieval-extra-dryrun\$Snapshot"
     $Logs = "$env:TEMP\socRetrieval-extra-dryrun\logs"
-    New-Item -ItemType Directory -Force $Logs | Out-Null
 }
+New-Item -ItemType Directory -Force $Logs | Out-Null
 
 function Log($m) {
     $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m"
@@ -56,6 +64,13 @@ $env:HF_HUB_DISABLE_SYMLINKS_WARNING = '1'; $env:PYTHONUNBUFFERED = '1'; $env:PY
 # Ollama holds about 10 GB of the card at a 32k context, so A4 embeds under the mode-E budget.
 $env:BAKEOFF_ENCODE_BATCH_PADDED_TOKENS = '8192'
 Set-Location $Code
+
+# Every model must be in place first: the Hugging Face ones in the cache, and qwen3-8b in Ollama.
+$missing = @(Test-ModelsCached $Py $Repo) + @(Test-OllamaModels (Resolve-Ollama) @('qwen3-8b')) | Where-Object { $_ }
+if ($missing) {
+    if ($DryRun) { $missing | ForEach-Object { Write-Output "dry-run: note: $_" } }
+    else { Status "stopped: models missing; DONE extra"; throw ($missing -join "`n") }
+}
 
 # Keep the machine awake while this process runs (system, not display); ends with the process.
 Add-Type -Namespace X -Name P -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
