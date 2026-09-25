@@ -97,8 +97,9 @@ The scripts use the Python in the repo's `.venv`, or in `UV_PROJECT_ENVIRONMENT`
 run and runs nothing.
 
 `mode_e.ps1` and `extra_runs.ps1` run from a copy of one commit, so changing the checkout cannot
-change a running step. `mode_e.ps1` uses the current commit. The reported runs used commit
-`56e738b`; add `-Snapshot 56e738b` to run exactly that code.
+change a running step. `mode_e.ps1` uses the current commit. The reported runs used two commits:
+steps 16 to 19 ran `56e738b` and steps 20 onward ran `9754243`. To repeat them exactly, run
+`-StartAt 16 -Snapshot 56e738b` and stop after step 19, then `-StartAt 20 -Snapshot 9754243`.
 
 Two parts of the reported results are not in the scripts yet: the classical detector and Suricata
 baselines (`bakeoff run controls`), and the template matching selection that step 44 reads
