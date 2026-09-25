@@ -33,6 +33,7 @@ from bakeoff.entrypoints.compose import (
     corpus_source,
     template_miner,
 )
+from bakeoff.entrypoints.listed_arguments import comma_separated
 
 EVENT_STORE_DIRECTORY_NAME = "events"
 
@@ -213,7 +214,7 @@ def _queries_for(queries_path: Path | None, corpus_id: str) -> tuple[EvaluationQ
 def _rung_sizes(requested: str | None, composition: Composition, corpus: str) -> tuple[int, ...]:
     if requested is not None:
         try:
-            return tuple(int(size) for size in requested.split(","))
+            return tuple(int(size) for size in comma_separated(requested))
         except ValueError as malformed:
             raise InvalidConfigurationError(
                 f"--rungs must be integers, got {requested!r}"

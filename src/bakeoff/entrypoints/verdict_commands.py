@@ -89,6 +89,7 @@ from bakeoff.entrypoints.corpus_commands import (
     plan_corpus_work,
     stored_slices,
 )
+from bakeoff.entrypoints.listed_arguments import comma_separated
 from bakeoff.entrypoints.run_outputs import run_manifest_of, runs_root_of
 
 EXIT_AWAITING_REPLIES = 3
@@ -365,7 +366,7 @@ def narrow_query_classes(plan: SweepPlan, requested: str | None) -> SweepPlan:
     if requested is None:
         return plan
     try:
-        classes = {QueryClass(name.strip()) for name in requested.split(",")}
+        classes = {QueryClass(name) for name in comma_separated(requested)}
     except ValueError as unknown:
         raise InvalidConfigurationError(
             f"--query-classes takes classes from {[item.value for item in QueryClass]}, "
@@ -389,7 +390,7 @@ def narrow_arms(plan: SweepPlan, requested: str | None) -> SweepPlan:
     """The plan with only the arms `--arms` names, in the plan's own order."""
     if requested is None:
         return plan
-    arm_ids = {name.strip() for name in requested.split(",")}
+    arm_ids = set(comma_separated(requested))
     outside = sorted(arm_ids - {arm.arm_id for arm in plan.arms})
     if outside:
         raise InvalidConfigurationError(
@@ -409,7 +410,7 @@ def narrow_rung_sizes(plan: SweepPlan, requested: str | None) -> SweepPlan:
     if requested is None:
         return plan
     try:
-        rung_sizes = {int(size.strip()) for size in requested.split(",")}
+        rung_sizes = {int(size) for size in comma_separated(requested)}
     except ValueError as unknown:
         raise InvalidConfigurationError(
             f"--rung-sizes takes whole numbers, got {requested!r}"

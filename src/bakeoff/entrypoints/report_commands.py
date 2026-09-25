@@ -34,6 +34,7 @@ from bakeoff.domain.injection_comparison import compare_injections
 from bakeoff.domain.significance import SignificanceSettings
 from bakeoff.domain.verdict_step_comparison import VerdictStepArm, compare_verdict_steps
 from bakeoff.entrypoints.compose import Composition
+from bakeoff.entrypoints.listed_arguments import comma_separated
 
 
 def register_report_commands(
@@ -258,7 +259,7 @@ def _injection(_composition: Composition, arguments: argparse.Namespace) -> int:
 def _query_ids(listed: str | None) -> tuple[str, ...]:
     if listed is None:
         return ()
-    return tuple(query_id.strip() for query_id in listed.split(",") if query_id.strip())
+    return comma_separated(listed)
 
 
 def _decision_summary(decision: CellDecision) -> str:
