@@ -34,6 +34,7 @@ from bakeoff.domain.injection_comparison import compare_injections
 from bakeoff.domain.significance import SignificanceSettings
 from bakeoff.domain.verdict_step_comparison import VerdictStepArm, compare_verdict_steps
 from bakeoff.entrypoints.compose import Composition
+from bakeoff.entrypoints.listed_arguments import comma_separated
 
 
 def register_report_commands(
@@ -196,12 +197,7 @@ def _verdicts(composition: Composition, arguments: argparse.Namespace) -> int:
 def _verdict_steps(_composition: Composition, arguments: argparse.Namespace) -> int:
     run_directories: list[Path] = arguments.run_directories
     arm_ids: list[str] | None = arguments.arm_ids
-    arms = [
-        arm
-        for directory in run_directories
-        for arm in read_verdict_step_arms(directory)
-        if arm_ids is None or arm.arm_id in arm_ids
-    ]
+    arms = [arm for directory in run_directories for arm in _selected_arms(directory, arm_ids)]
     cluster_id_by_query_id = {
         query.query_id: query.cluster_id for query in read_query_file(arguments.queries)
     }
@@ -221,17 +217,10 @@ def _injection(_composition: Composition, arguments: argparse.Namespace) -> int:
     run_directories: list[Path] = arguments.run_directories
     arm_ids: list[str] | None = arguments.arm_ids
 
-    def wanted(directory: Path) -> list[VerdictStepArm]:
-        return [
-            arm
-            for arm in read_verdict_step_arms(directory)
-            if arm_ids is None or arm.arm_id in arm_ids
-        ]
-
     queries = read_query_file(arguments.queries)
     rows = compare_injections(
-        [arm for directory in run_directories for arm in wanted(directory)],
-        wanted(arguments.baseline_run_directory),
+        [arm for directory in run_directories for arm in _selected_arms(directory, arm_ids)],
+        _selected_arms(arguments.baseline_run_directory, arm_ids),
         {
             injection_id: {query.query_id for query in queries if injection.is_planted_in(query)}
             for injection_id, injection in EVIDENCE_INJECTIONS.items()
@@ -255,10 +244,17 @@ def _injection(_composition: Composition, arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _selected_arms(directory: Path, arm_ids: list[str] | None) -> list[VerdictStepArm]:
+    """The run's verdict arms, only those `--arm-id` names when it names any."""
+    return [
+        arm for arm in read_verdict_step_arms(directory) if arm_ids is None or arm.arm_id in arm_ids
+    ]
+
+
 def _query_ids(listed: str | None) -> tuple[str, ...]:
     if listed is None:
         return ()
-    return tuple(query_id.strip() for query_id in listed.split(",") if query_id.strip())
+    return comma_separated(listed)
 
 
 def _decision_summary(decision: CellDecision) -> str:

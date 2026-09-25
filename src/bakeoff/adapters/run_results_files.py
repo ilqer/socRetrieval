@@ -174,7 +174,7 @@ def _recorded_verdict_cell(
             "the run answered rather than asking the generator again"
         )
     verdict_rows = pq.read_table(verdict_path).to_pylist()
-    case_rows = pq.read_table(per_case_path).to_pylist()
+    case_rows_by_arm_id = _case_rows_by_arm_id(pq.read_table(per_case_path).to_pylist())
     first = verdict_rows[0]
     return RecordedVerdictCell(
         corpus_id=str(first["corpus_id"]),
@@ -182,7 +182,7 @@ def _recorded_verdict_cell(
         rung_size=int(first["rung_size"]),
         arms=tuple(
             _recorded_verdict_arm(
-                row, [case for case in case_rows if case["arm_id"] == row["arm_id"]], per_case_path
+                row, case_rows_by_arm_id.get(str(row["arm_id"]), []), per_case_path
             )
             for row in verdict_rows
         ),
@@ -250,7 +250,7 @@ def read_verdict_step_arms(run_directory: Path) -> tuple[VerdictStepArm, ...]:
         per_case_path = run_directory / VERDICT_PER_CASE_DIRECTORY / verdict_path.name
         if not per_case_path.is_file():
             raise InvalidConfigurationError(f"{verdict_path} has no per-case table beside it")
-        case_rows = pq.read_table(per_case_path).to_pylist()
+        case_rows_by_arm_id = _case_rows_by_arm_id(pq.read_table(per_case_path).to_pylist())
         for row in pq.read_table(verdict_path).to_pylist():
             arm_id = str(row["arm_id"])
             arms.append(
@@ -269,11 +269,20 @@ def read_verdict_step_arms(run_directory: Path) -> tuple[VerdictStepArm, ...]:
                     + _number(row["output_tokens_per_case"]),
                     p95_latency_ms=_number(row["p95_latency_ms"]),
                     cases=tuple(
-                        _verdict_step_case(case) for case in case_rows if case["arm_id"] == arm_id
+                        _verdict_step_case(case) for case in case_rows_by_arm_id.get(arm_id, [])
                     ),
                 )
             )
     return tuple(arms)
+
+
+def _case_rows_by_arm_id(
+    case_rows: list[dict[str, object]],
+) -> dict[str, list[dict[str, object]]]:
+    by_arm_id: dict[str, list[dict[str, object]]] = {}
+    for case in case_rows:
+        by_arm_id.setdefault(str(case["arm_id"]), []).append(case)
+    return by_arm_id
 
 
 def _verdict_step_case(case: Mapping[str, object]) -> VerdictStepCase:

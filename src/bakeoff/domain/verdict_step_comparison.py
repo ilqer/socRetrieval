@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from bakeoff.domain.errors import InvalidConfigurationError
 from bakeoff.domain.queries import QueryClass
-from bakeoff.domain.significance import exact_mcnemar_p_value_of_counts
+from bakeoff.domain.significance import exact_mcnemar_p_value_of_counts, seeds_won_and_lost
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,25 +176,16 @@ def pair_against_baseline(
     ours = _answered_correctness_by_query_id(arm)
     theirs = _answered_correctness_by_query_id(baseline)
     shared = sorted(set(ours) & set(theirs))
-    ours_by_cluster: dict[str, list[float]] = {}
-    theirs_by_cluster: dict[str, list[float]] = {}
-    for query_id in shared:
-        cluster_id = cluster_id_by_query_id.get(query_id, query_id)
-        ours_by_cluster.setdefault(cluster_id, []).append(float(ours[query_id]))
-        theirs_by_cluster.setdefault(cluster_id, []).append(float(theirs[query_id]))
-    won = lost = 0
-    for cluster_id, values in ours_by_cluster.items():
-        our_mean = sum(values) / len(values)
-        their_values = theirs_by_cluster[cluster_id]
-        their_mean = sum(their_values) / len(their_values)
-        won += our_mean > their_mean
-        lost += our_mean < their_mean
+    seeds = seeds_won_and_lost(
+        [(query_id, ours[query_id], theirs[query_id]) for query_id in shared],
+        cluster_id_by_query_id,
+    )
     return PairedAgainstBaseline(
         both_answered_case_count=len(shared),
-        seed_count=len(ours_by_cluster),
-        won_seed_count=won,
-        lost_seed_count=lost,
-        p_value=exact_mcnemar_p_value_of_counts(won, lost),
+        seed_count=seeds.seed_count,
+        won_seed_count=seeds.won_seed_count,
+        lost_seed_count=seeds.lost_seed_count,
+        p_value=exact_mcnemar_p_value_of_counts(seeds.won_seed_count, seeds.lost_seed_count),
     )
 
 

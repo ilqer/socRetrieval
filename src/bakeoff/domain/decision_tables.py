@@ -111,12 +111,8 @@ def without_queries(cell: RecordedCell, excluded_query_ids: Collection[str]) -> 
             for name, value_by_query_id in arm.value_by_query_id_by_metric_name.items()
         }
         mean_by_metric_name = {
-            name: (
-                sum(values.values()) / len(values)
-                if (values := value_by_query_id_by_metric_name.get(name))
-                else mean
-            )
-            for name, mean in arm.mean_by_metric_name.items()
+            name: _mean_again(cell, arm.arm_id, name, value_by_query_id_by_metric_name.get(name))
+            for name in arm.mean_by_metric_name
         }
         return replace(
             arm,
@@ -125,6 +121,22 @@ def without_queries(cell: RecordedCell, excluded_query_ids: Collection[str]) -> 
         )
 
     return replace(cell, arms=tuple(kept(arm) for arm in cell.arms))
+
+
+def _mean_again(
+    cell: RecordedCell, arm_id: str, metric_name: str, value_by_query_id: Mapping[str, float] | None
+) -> float:
+    """Keeping the recorded mean would count the excluded queries after all, so it is refused."""
+    if value_by_query_id is None:
+        raise InvalidConfigurationError(
+            f"{cell.cell_id}/{arm_id} records {metric_name} with no per-query values, so its mean "
+            "cannot be taken again without the excluded queries"
+        )
+    if not value_by_query_id:
+        raise InvalidConfigurationError(
+            f"{cell.cell_id}/{arm_id}: every query of {metric_name} is excluded, nothing is left"
+        )
+    return sum(value_by_query_id.values()) / len(value_by_query_id)
 
 
 @dataclass(frozen=True, slots=True)

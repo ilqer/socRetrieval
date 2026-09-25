@@ -24,6 +24,7 @@ from bakeoff.domain.significance import (
     mean_over_seed_clusters,
     minimum_detectable_difference,
     paired_bootstrap_interval,
+    seeds_won_and_lost,
 )
 
 SETTINGS = SignificanceSettings(
@@ -397,3 +398,19 @@ def test_the_power_comes_from_the_protocol(protocol: ProtocolConstants) -> None:
     settings = SignificanceSettings.from_protocol(protocol)
 
     assert settings.minimum_detectable_difference_power == pytest.approx(0.80)
+
+
+def test_seeds_won_and_lost_averages_paraphrases_into_their_seed_first() -> None:
+    # Seed s1: two paraphrases, first side right on one (0.5) against none (0.0): a win.
+    # Seed s2: one query, second side right only: a loss. Seed s3: both right: a tie.
+    seeds = seeds_won_and_lost(
+        [
+            ("q1", True, False),
+            ("q1b", False, False),
+            ("q2", False, True),
+            ("q3", True, True),
+        ],
+        {"q1": "s1", "q1b": "s1", "q2": "s2", "q3": "s3"},
+    )
+
+    assert (seeds.seed_count, seeds.won_seed_count, seeds.lost_seed_count) == (3, 1, 1)

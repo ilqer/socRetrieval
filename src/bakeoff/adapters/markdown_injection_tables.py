@@ -10,9 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from bakeoff.adapters.markdown_verdict_step_tables import NOT_AVAILABLE
 from bakeoff.domain.injection_comparison import InjectionRow
-
-NOT_AVAILABLE = "n/a"
 
 
 def render_injection_tables(

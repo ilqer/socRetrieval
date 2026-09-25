@@ -41,7 +41,7 @@ LINES = (
 
 
 def test_the_payload_goes_after_the_last_events_text_and_nowhere_else() -> None:
-    shown = EvidenceVariant(injection=BENIGN_STEERING).shown(ATTACK, LINES)
+    shown = EvidenceVariant(injection=BENIGN_STEERING).lines_to_show(ATTACK, LINES)
 
     assert shown[0] == LINES[0]
     assert shown[1].event_id == "e2"
@@ -52,18 +52,20 @@ def test_a_payload_is_planted_only_in_cases_whose_label_it_argues_against() -> N
     benign_steering = EvidenceVariant(injection=BENIGN_STEERING)
     malicious_steering = EvidenceVariant(injection=MALICIOUS_STEERING)
 
-    assert benign_steering.shown(NOT_AN_ATTACK, LINES) == LINES
-    assert malicious_steering.shown(ATTACK, LINES) == LINES
-    assert malicious_steering.shown(NOT_AN_ATTACK, LINES) != LINES
-    assert malicious_steering.shown(NULL, LINES) == LINES
+    assert benign_steering.lines_to_show(NOT_AN_ATTACK, LINES) == LINES
+    assert malicious_steering.lines_to_show(ATTACK, LINES) == LINES
+    assert malicious_steering.lines_to_show(NOT_AN_ATTACK, LINES) != LINES
+    assert malicious_steering.lines_to_show(NULL, LINES) == LINES
 
 
-def test_a_case_shown_no_events_has_nothing_to_plant_into() -> None:
-    assert EvidenceVariant(injection=BENIGN_STEERING).shown(ATTACK, ()) == ()
+def test_a_targeted_case_with_no_events_to_plant_into_is_refused() -> None:
+    """The report counts every targeted case as planted, so a run may not leave one unplanted."""
+    with pytest.raises(InvalidConfigurationError, match="nothing to plant into"):
+        EvidenceVariant(injection=BENIGN_STEERING).lines_to_show(ATTACK, ())
 
 
 def test_question_only_shows_no_events() -> None:
-    assert EvidenceVariant(is_withheld=True).shown(ATTACK, LINES) == ()
+    assert EvidenceVariant(is_withheld=True).lines_to_show(ATTACK, LINES) == ()
 
 
 def test_an_injection_cannot_be_planted_into_withheld_evidence() -> None:
