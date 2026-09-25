@@ -16,8 +16,8 @@ difference printed beside it whenever a seed carries more paraphrases than its n
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, replace
 from math import isclose
 
 from bakeoff.domain.cell_decisions import ArmCost, CellDecision, decide_cell
@@ -93,6 +93,38 @@ class RecordedCell:
     @property
     def cell_id(self) -> str:
         return f"{self.corpus_id}/{self.query_class.value}/{self.rung_size}"
+
+
+def without_queries(cell: RecordedCell, excluded_query_ids: Collection[str]) -> RecordedCell:
+    """The cell as if the excluded queries had not been asked: each metric's per-query values
+    without them, and its mean taken again over what is left. A recorded mean is the mean of its
+    per-query values, so nothing else moves; latency and build time stay as measured."""
+    excluded = frozenset(excluded_query_ids)
+
+    def kept(arm: RecordedArm) -> RecordedArm:
+        value_by_query_id_by_metric_name = {
+            name: {
+                query_id: value
+                for query_id, value in value_by_query_id.items()
+                if query_id not in excluded
+            }
+            for name, value_by_query_id in arm.value_by_query_id_by_metric_name.items()
+        }
+        mean_by_metric_name = {
+            name: (
+                sum(values.values()) / len(values)
+                if (values := value_by_query_id_by_metric_name.get(name))
+                else mean
+            )
+            for name, mean in arm.mean_by_metric_name.items()
+        }
+        return replace(
+            arm,
+            mean_by_metric_name=mean_by_metric_name,
+            value_by_query_id_by_metric_name=value_by_query_id_by_metric_name,
+        )
+
+    return replace(cell, arms=tuple(kept(arm) for arm in cell.arms))
 
 
 @dataclass(frozen=True, slots=True)

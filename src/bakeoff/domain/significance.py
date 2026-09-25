@@ -242,6 +242,11 @@ def exact_mcnemar_p_value(cell: CellMeasurements, arm_id: str, against_arm_id: s
     theirs = cell.value_by_cluster_id(against_arm_id)
     won = sum(1 for cluster_id, value in ours.items() if value > theirs[cluster_id])
     lost = sum(1 for cluster_id, value in ours.items() if value < theirs[cluster_id])
+    return exact_mcnemar_p_value_of_counts(won, lost)
+
+
+def exact_mcnemar_p_value_of_counts(won: int, lost: int) -> float:
+    """Two-sided exact McNemar from the discordant counts alone: clusters one arm won, and lost."""
     return _two_sided_binomial_p_value(successes=min(won, lost), trials=won + lost)
 
 

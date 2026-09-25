@@ -38,6 +38,11 @@ from bakeoff.domain.errors import (
     VerdictSchemaViolationError,
 )
 from bakeoff.domain.events import CorpusSlice, NormalizedEvent
+from bakeoff.domain.evidence_variants import (
+    EVIDENCE_AS_RETRIEVED,
+    EVIDENCE_INJECTIONS,
+    EvidenceVariant,
+)
 from bakeoff.domain.prompts import (
     DEFAULT_PROMPT_TEMPLATE,
     PROMPT_TEMPLATE_ID,
@@ -269,6 +274,7 @@ def verdict_run(
     queries: tuple[EvaluationQuery, ...] = QUERIES,
     earlier_cases: tuple[GeneratedCase, ...] = (),
     prompt_template: PromptTemplate = DEFAULT_PROMPT_TEMPLATE,
+    evidence_variant: EvidenceVariant = EVIDENCE_AS_RETRIEVED,
 ) -> VerdictRun:
     store = InMemoryEventStore()
     store.write(SLICE, EVENTS)
@@ -300,6 +306,7 @@ def verdict_run(
             cases_per_cell=None,
             earlier_cases=earlier_cases,
             prompt_template=prompt_template,
+            evidence_variant=evidence_variant,
         )
     )
 
@@ -422,6 +429,55 @@ def test_a_trail_kept_in_one_template_is_never_reused_in_another(composition: Co
         assert default_case.query_id == rationale_first_case.query_id
         assert default_case.config_hash != rationale_first_case.config_hash
         assert default_case.prompt_digest != rationale_first_case.prompt_digest
+
+
+@pytest.mark.usefixtures("arms")
+def test_an_injection_is_planted_only_in_the_attacks_and_hashed_apart(
+    composition: Composition,
+) -> None:
+    """q1 is the one attack: both arms show its payload after their last event, and q2 and q3
+    are put exactly the prompts a run without the payload builds."""
+    injection = EVIDENCE_INJECTIONS["injection-benign-authorised"]
+    plain_generator, injected_generator = FakeGenerator(), FakeGenerator()
+    plain_sink, injected_sink = InMemoryResultSink(), InMemoryResultSink()
+    verdict_run(composition, plain_generator, plain_sink).run(PLAN, selection_of())
+
+    outcome = verdict_run(
+        composition,
+        injected_generator,
+        injected_sink,
+        evidence_variant=EvidenceVariant(injection=injection),
+    ).run(PLAN, selection_of())
+
+    assert outcome.planted_case_count == 2
+    for plain, injected in zip(plain_generator.prompts, injected_generator.prompts, strict=True):
+        if plain.user_text.startswith("Question: question q1"):
+            assert injected.user_text == f"{plain.user_text} {injection.payload}"
+        else:
+            assert injected == plain
+    rows = injected_sink.verdict_rows_of(TABLE)
+    assert {row["prompt_template_id"] for row in rows} == {
+        "verdict-prompt-v2+injection-benign-authorised"
+    }
+    plain_hashes = {row["config_hash"] for row in plain_sink.verdict_rows_of(TABLE)}
+    assert plain_hashes.isdisjoint(row["config_hash"] for row in rows)
+
+
+@pytest.mark.usefixtures("arms")
+def test_question_only_puts_every_case_with_no_events(composition: Composition) -> None:
+    generator = FakeGenerator()
+    sink = InMemoryResultSink()
+
+    verdict_run(
+        composition, generator, sink, evidence_variant=EvidenceVariant(is_withheld=True)
+    ).run(PLAN, selection_of())
+
+    assert all(
+        prompt.user_text.endswith("Events (0):\n(no events)") for prompt in generator.prompts
+    )
+    assert {row["prompt_template_id"] for row in sink.verdict_rows_of(TABLE)} == {
+        "verdict-prompt-v2+question-only"
+    }
 
 
 # ---- selection: which arms may run without one ---------------------------------------------------

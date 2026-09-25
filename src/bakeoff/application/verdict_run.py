@@ -37,6 +37,10 @@ away is still fatal to the run but not to what it already answered: a rerun hand
 generator only for the rest. The prompt is rebuilt to compare, so retrieval runs again, A5's and
 A6's agent loops included; a prompt that changed is generated again.
 
+**The evidence can be changed before the model reads it** (`EvidenceVariant`): one steering
+sentence planted in the last event shown, or no events at all. Either tests the verdict step on the
+same retrieval, and is recorded in the prompt template id, so it enters the config hash.
+
 A manual transcript generator answers the first run with prompts rather than verdicts. The run
 then writes every prompt it can, commits nothing, and says how many cases wait for a reply: a
 cell scored on the cases that happened to have replies would be a smaller cell than it claims.
@@ -65,6 +69,11 @@ from bakeoff.domain.errors import (
     VerdictSchemaViolationError,
 )
 from bakeoff.domain.events import CorpusSlice
+from bakeoff.domain.evidence_variants import (
+    EVIDENCE_AS_RETRIEVED,
+    EvidenceVariant,
+    recorded_prompt_template_id,
+)
 from bakeoff.domain.gold import compute_gold
 from bakeoff.domain.metrics import ScoringRequest
 from bakeoff.domain.prompts import (
@@ -118,6 +127,8 @@ class VerdictRunDependencies:
     """What an earlier run's trail holds, reused where the configuration and prompt still match."""
     prompt_template: PromptTemplate = DEFAULT_PROMPT_TEMPLATE
     """The wording every case is put in; its id enters each arm-cell's config hash."""
+    evidence_variant: EvidenceVariant = EVIDENCE_AS_RETRIEVED
+    """A payload planted in the evidence, or the evidence withheld; recorded with the template."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +138,8 @@ class VerdictRunOutcome:
     reused_case_count: int
     """Answered from an earlier run's trail rather than by the generator."""
     unreadable_reply_count: int
+    planted_case_count: int = 0
+    """Cases whose evidence carried an injected payload."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +160,7 @@ class _Tally:
     answered_count: int = 0
     reused_count: int = 0
     unreadable_count: int = 0
+    planted_count: int = 0
 
 
 class VerdictRun:
@@ -195,7 +209,10 @@ class VerdictRun:
                     retrieved = retriever.retrieve(query, depth)
                     if retrieved.agent_loop_log is not None:
                         agent_loop_logs.append(retrieved.agent_loop_log)
-                    lines = self._evidence_lines(retrieved, timestamp_by_event_id)
+                    retrieved_lines = self._evidence_lines(retrieved, timestamp_by_event_id)
+                    lines = self._dependencies.evidence_variant.shown(query, retrieved_lines)
+                    if self._dependencies.evidence_variant.injection is not None:
+                        tally.planted_count += lines != retrieved_lines
                     prompt = build_prompt(
                         query,
                         lines,
@@ -248,6 +265,7 @@ class VerdictRun:
             case_count=case_count,
             reused_case_count=tally.reused_count,
             unreadable_reply_count=tally.unreadable_count,
+            planted_case_count=tally.planted_count,
         )
 
     def _settle_every_cell(self, plan: SweepPlan, selection: ClosedSelection) -> tuple[_Cell, ...]:
@@ -415,6 +433,9 @@ class VerdictRun:
             arm_id=arm_id,
             arm_options=options,
             generator_model_version=f"{generator.provider}:{generator.model_version}",
-            prompt_template_id=self._dependencies.prompt_template.template_id,
+            prompt_template_id=recorded_prompt_template_id(
+                self._dependencies.prompt_template.template_id,
+                self._dependencies.evidence_variant,
+            ),
             evidence_block_format=EVIDENCE_BLOCK_FORMAT,
         )

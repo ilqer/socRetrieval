@@ -570,3 +570,81 @@ def test_an_unpinned_selection_is_read_only_when_that_is_asked_for(
 
     assert main(prepared.served("--selection", str(unpinned), "--allow-unpinned-selection")) == 0
     assert "--allow-unpinned-selection" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("chosen", "template_id"),
+    [
+        (("--evidence-injection", "injection-benign-authorised"),
+         "verdict-prompt-v2+injection-benign-authorised"),
+        (("--question-only",), "verdict-prompt-v2+question-only"),
+        (("--prompt-template", "verdict-prompt-v3", "--question-only"),
+         "verdict-prompt-v3+question-only"),
+    ],
+    ids=["injection", "question only", "question only in v3"],
+)  # fmt: skip
+def test_an_evidence_variant_is_chosen_on_the_command_line_and_named_in_the_tables(
+    prepared: Prepared,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    chosen: tuple[str, ...],
+    template_id: str,
+) -> None:
+    served_by(monkeypatch, LeavingGenerator())
+
+    assert main(prepared.served("--selection", str(prepared.selection), *chosen)) == 0
+
+    (run,) = committed_runs(prepared.runs_root)
+    for directory in ("verdict", "verdict_per_case"):
+        rows = pq.read_table(run / directory / TABLE).to_pylist()
+        assert {row["prompt_template_id"] for row in rows} == {template_id}
+    closing_line = capsys.readouterr().out
+    assert ("planted)" in closing_line) is ("--evidence-injection" in chosen)
+
+
+def test_an_injection_and_question_only_are_refused_together(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(
+            prepared.served(
+                "--evidence-injection", "injection-benign-authorised", "--question-only"
+            )
+        )
+
+    assert refused.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+def test_arms_and_rungs_narrow_the_plan_to_what_is_run(
+    prepared: Prepared, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Left in, the ranked arm would need a selection this run is not handed."""
+    served_by(monkeypatch, LeavingGenerator())
+    plan = prepared.plan_file(
+        "two_arms.toml",
+        "corpus_id = 'fixture'\nrung_sizes = [24, 36]\nquery_classes = ['POINT_LOOKUP']\n\n"
+        f"[[arms]]\narm_id = '{ARM_ID}'\n\n[[arms]]\narm_id = '{WITHOUT_RANKED_LIST}'\n",
+    )
+
+    narrowing = ("--arms", WITHOUT_RANKED_LIST, "--rung-sizes", "36")
+    assert main(prepared.served(*narrowing, plan=plan)) == 0
+
+    err = capsys.readouterr().err
+    assert f"narrowed by --arms to ['{WITHOUT_RANKED_LIST}']" in err
+    assert "narrowed by --rung-sizes to [36]" in err
+    (run,) = committed_runs(prepared.runs_root)
+    rows = pq.read_table(run / "verdict" / TABLE).to_pylist()
+    assert {row["arm_id"] for row in rows} == {WITHOUT_RANKED_LIST}
+    assert sorted(path.name for path in (run / "verdict").iterdir()) == [TABLE]
+
+
+@pytest.mark.parametrize(("flag", "value"), [("--arms", "a9_unheard_of"), ("--rung-sizes", "48")])
+def test_arms_and_rungs_never_widen_the_plan(
+    prepared: Prepared, capsys: pytest.CaptureFixture[str], flag: str, value: str
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        main(prepared.served("--selection", str(prepared.selection), flag, value))
+
+    assert refused.value.code == 2
+    assert "never widens" in capsys.readouterr().err

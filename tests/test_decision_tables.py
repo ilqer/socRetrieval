@@ -18,10 +18,13 @@ from bakeoff.domain.decision_tables import (
     FLAGGED_QUERIES_ARE_DELETED_PATH,
     ArmInCell,
     CellEvidence,
+    RecordedArm,
+    RecordedCell,
     ShortcutCheckSettings,
     ShortcutFlagRule,
     report_cell,
     require_poolable_runs,
+    without_queries,
 )
 from bakeoff.domain.errors import ConfigHashMismatchError, InvalidConfigurationError
 from bakeoff.domain.events import CorpusSlice
@@ -609,3 +612,30 @@ def test_runs_that_differ_in_a_held_constant_setting_are_refused_by_name() -> No
     assert "config_hash abc123 != fff000" in message
     assert "hardware_profile box != laptop" in message
     assert "lockfile_hash" not in message
+
+
+def test_a_cell_without_some_queries_takes_each_mean_again_over_the_rest() -> None:
+    cell = RecordedCell(
+        corpus_id="fixture",
+        query_class=QueryClass.POINT_LOOKUP,
+        rung_size=36,
+        arms=(
+            RecordedArm(
+                arm_id="a1_bm25",
+                mean_by_metric_name={"mrr": 0.5, "recall_at_10": 0.5},
+                p95_latency_ms=4.0,
+                index_build_seconds=0.5,
+                value_by_query_id_by_metric_name={
+                    "mrr": {"PL-1": 1.0, "PL-2": 0.0},
+                    "recall_at_10": {"PL-1": 1.0, "PL-2": 0.0},
+                },
+            ),
+        ),
+        manifest=MANIFEST,
+    )
+
+    (arm,) = without_queries(cell, {"PL-2"}).arms
+
+    assert arm.mean_by_metric_name == {"mrr": 1.0, "recall_at_10": 1.0}
+    assert arm.value_by_query_id_by_metric_name["mrr"] == {"PL-1": 1.0}
+    assert (arm.p95_latency_ms, arm.index_build_seconds) == (4.0, 0.5)

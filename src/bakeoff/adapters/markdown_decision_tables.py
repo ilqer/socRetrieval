@@ -35,13 +35,28 @@ LISTED_TERM_COUNT = 8
 
 
 def render_decision_tables(
-    reports: Sequence[CellReport], run_names: Sequence[str], settings: SignificanceSettings
+    reports: Sequence[CellReport],
+    run_names: Sequence[str],
+    settings: SignificanceSettings,
+    excluded_query_ids: Sequence[str] = (),
 ) -> str:
+    exclusion = (
+        [
+            "",
+            "Left out of every cell: "
+            f"{', '.join(f'`{query_id}`' for query_id in excluded_query_ids)}. Their values are "
+            "dropped and every mean and test is taken over the queries left; p95 latency and "
+            "build time are as measured, with them.",
+        ]
+        if excluded_query_ids
+        else []
+    )
     lines = [
         "# Mode-R decision tables",
         "",
         f"Runs: {', '.join(f'`{name}`' for name in run_names)}. Each arm's configuration was "
         "selected on the tuning split and is measured here on the reporting split.",
+        *exclusion,
         "",
         "Within each cell, arms are compared pairwise on the same queries, counting seeds rather "
         f"than paraphrases: a paired bootstrap ({settings.bootstrap_resamples:,} resamples, seed "
