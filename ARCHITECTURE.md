@@ -1094,12 +1094,12 @@ Steps 37 to 44 are the eight extra-check runs, in time order.
 | 20 | `run-20260924T164733Z` | end to end, 10k and 100k: ranked methods, oracle, shortcuts | `ait_lds_mode_e.md`, `ait_lds_best_verdict_search_10k.md` |
 | 21 | `run-20260924T181414Z` | end to end, 10k and 100k: agents A5 and A6 | `ait_lds_mode_e.md` |
 | 22 | `run-20260924T200505Z` | end to end, 1k: long context A0, agents A5 and A6 | `ait_lds_mode_e.md` |
-| 24 to 32 | `run-20260924T201326Z` to `run-20260924T214352Z` | the nine verdict-step setups; step 24 is the baseline | `ait_lds_verdict_step.md` |
+| 24 to 32 | `run-20260924T201326Z` to `run-20260924T214352Z` | the nine verdict-step setups; step 24 is the baseline | `ait_lds_verdict_step.md`, `ait_lds_threshold.md` |
 | 33 | `run-20260924T215825Z` | embedding model at 10k | `ait_lds_embedding_model_10k.md` |
 | 34 | `run-20260924T230852Z` | wider search sweep | `ait_lds_mode_r_extended.md` |
 | 37 to 44 | `run-20260925T053716Z`, `run-20260925T054310Z`, `run-20260925T054919Z` | planted instructions | `ait_lds_injection.md` |
-| 37 to 44 | `run-20260925T055527Z`, `run-20260925T055727Z`, `run-20260925T055928Z` | question only | `ait_lds_question_only.md` |
-| 37 to 44 | `run-20260925T060126Z`, `run-20260925T060844Z` | best verdict setup with the best search | `ait_lds_best_verdict_search_10k.md` |
+| 37 to 44 | `run-20260925T055527Z`, `run-20260925T055727Z`, `run-20260925T055928Z` | question only | `ait_lds_question_only.md`, `ait_lds_threshold.md` |
+| 37 to 44 | `run-20260925T060126Z`, `run-20260925T060844Z` | best verdict setup with the best search | `ait_lds_best_verdict_search_10k.md`, `ait_lds_threshold.md` |
 
 ## 30. Decisions made during the final run
 
@@ -1125,3 +1125,75 @@ Steps 37 to 44 are the eight extra-check runs, in time order.
 - The verdict-step McNemar test pairs seeds only on the cases both setups answered, not on every
   case. Reason: the unreadable rate already counts a setup that abstains or fails to answer more
   often, so the test does not count it a second time.
+
+## 31. A threshold learned from the labels
+
+The model says malicious only when it finds malicious more likely than benign. That is a threshold
+of 0.5 on its attack probability (`malicious_probability`, section 20). Section 29.3 shows the model
+ranks attacks above the rest (AUROC 0.93 to 1.0) but leaves most attacks below 0.5. This section
+learns the threshold from the labels instead and scores the stored runs again. No model runs:
+`bakeoff report threshold` reads the runs (`domain/verdict_threshold.py`). A learned threshold
+catches most missed attacks when the model sees the correct events, and does not help on real
+search results.
+
+### 31.1 How the threshold is learned
+
+- Mode E answers only the reporting split, so no tuning case has a probability to learn from.
+  Instead each seed is judged by a threshold learned from every other seed of the same run and
+  cell, with its paraphrases held out together with it. No case is judged by a threshold that saw
+  its own label. This is not the tuning and reporting split of section 18, only the closest honest
+  version the stored runs allow.
+- The threshold maximises Youden's J: the share of attacks it calls malicious minus the share of
+  non-attacks it calls malicious. That weighs a missed attack and a false alarm the same, so no
+  cost is chosen here. The candidates are 0.5 and every point halfway between two neighbouring
+  probabilities. On a tie the highest wins, which raises fewer alarms.
+- A case without a probability keeps the model's own answer. Null cases are left out, as in the
+  verdict tables.
+- A run needs at least two seeds with a probability on each side, attack and non-attack. Otherwise
+  it is reported as not fitted.
+- Only runs 24 and later recorded the probability. The end-to-end comparison of the search methods
+  (runs 17 to 22) cannot be scored this way.
+
+### 31.2 Results
+
+The rung is 10k and the model is qwen3-8b with thinking off unless named. The table is in
+`results/ait_lds_threshold.md` (runs 24 to 32 and the question-only and best-search runs of section
+29.7).
+
+| Evidence and prompt | Question type | Missed attacks: model's answer, then threshold | False alarms: model's answer, then threshold |
+|---|---|---|---|
+| Oracle, prompt v2 | POINT_LOOKUP | 0.756, then 0.073 | 0.000, then 0.133 (6 of 45) |
+| Oracle, prompt v3 | POINT_LOOKUP | 0.500, then 0.110 | 0.000, then 0.044 (2 of 45) |
+| Oracle, prompt v4 | POINT_LOOKUP | 0.476, then 0.122 | 0.000, then 0.022 (1 of 45) |
+| Oracle, prompt v2 | PRECEDENT | 0.716, then 0.030 | 0.000, then 0.167 (1 of 6) |
+| Oracle, prompt v3 | PRECEDENT | 0.284, then 0.000 | 0.000, then 0.000 (0 of 6) |
+| No events (question only), prompt v2 | POINT_LOOKUP | 1.000, then 0.415 | 0.000, then 0.178 (8 of 45) |
+| No events (question only), prompt v4 | POINT_LOOKUP | 1.000, then 0.805 | 0.000, then 0.022 (1 of 45) |
+| No events (question only), prompts v2 to v4 | PRECEDENT | 1.000, then 1.000 | 0.000, then 0.000 |
+| Mix with reranker (A4), prompt v3 | POINT_LOOKUP | 0.415, then 0.390 | 0.156, then 0.267 (12 of 45) |
+| Search by example (A7), prompt v3 | PRECEDENT | not fitted: one non-attack seed has a probability | |
+
+### 31.3 What this shows
+
+1. With the correct events in front of it, the model already tells attacks apart. The 0.5 cut is
+   what loses them. A learned threshold catches most of the attacks the model's own answer
+   missed, at a few false alarms. It beats the model's own answer (p < 0.001) in every oracle row
+   of qwen3-8b with thinking off.
+2. On lookups part of that gain comes from the question wording, not the events. With no events
+   at all, a threshold on prompt v2 still catches 59% of attacks; on v3 and v4 it catches 7% and
+   20%. So prompt v4 with a learned threshold (0.122 missed, 0.022 false alarms) is the cleanest
+   lookup result. On PRECEDENT the question alone gives nothing away.
+3. On real search results it does not help. The reranker with prompt v3 goes from 0.415 to 0.390
+   missed and from 0.156 to 0.267 false alarms, with 2 seeds won against 5 lost (p 0.45). 5 of its
+   42 non-attacks get a probability above 0.99 from the events it found, and 23 of its 81 attacks
+   get less than 0.001, so no cut separates them. The fitted thresholds range from 0.0009 to 0.19.
+   With the oracle, prompt v3 plus a threshold misses 0.110. So once the verdict step is
+   calibrated, the gap between perfect evidence and real search opens again (0.110 against
+   0.390). The finding in section 29.2, that attacks are lost at the verdict step and not at
+   retrieval, holds for the model's own answer only.
+4. For qwen3-8b and qwen3-14b the learned thresholds lie between about 1e-11 and 1e-3, and for
+   qwen3.5-9b between 0.003 and 0.02. With qwen3 the signal is whether `malicious` makes the five
+   likeliest tokens at all (`TOP_LOGPROBS_ASKED_FOR`). That depends on the model, the prompt and
+   the server, so the threshold must be learned again for each. It is not a number to ship.
+5. PRECEDENT has only 6 non-attack cases at 10k (3 in the thinking-on runs), so its false-alarm
+   rates rest on very few cases.

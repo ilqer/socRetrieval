@@ -102,6 +102,17 @@ def compare_verdict_steps(
 ) -> tuple[VerdictStepCell, ...]:
     """Every cell the arms measured, in the order first seen; within a cell, the arms in the order
     given. The baseline is the arm named `run_id:arm_id`, or else the cell's first arm."""
+    return tuple(
+        _cell(cell_arms, cluster_id_by_query_id, baseline_key)
+        for cell_arms in group_arms_by_cell(arms).values()
+    )
+
+
+def group_arms_by_cell(
+    arms: Sequence[VerdictStepArm],
+) -> dict[tuple[str, QueryClass, int], list[VerdictStepArm]]:
+    """The arms of each cell, cells in the order first seen and arms in the order given. Refused
+    when one run's arm is given twice for one cell."""
     # A run measures several cells with one arm, so a variant is one run's arm in one cell.
     keys = [(arm.key, arm.cell_id) for arm in arms]
     if len(set(keys)) != len(keys):
@@ -112,10 +123,7 @@ def compare_verdict_steps(
     arms_by_cell: dict[tuple[str, QueryClass, int], list[VerdictStepArm]] = {}
     for arm in arms:
         arms_by_cell.setdefault(arm.cell_id, []).append(arm)
-    return tuple(
-        _cell(cell_arms, cluster_id_by_query_id, baseline_key)
-        for cell_arms in arms_by_cell.values()
-    )
+    return arms_by_cell
 
 
 def _cell(
