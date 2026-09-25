@@ -127,63 +127,76 @@ def _injection_of(arm: VerdictStepArm) -> EvidenceInjection:
     return injection
 
 
+@dataclass(frozen=True, slots=True)
+class _ComparedCase:
+    """One case in both runs, each side classified once."""
+
+    query_id: str
+    is_attack: bool | None
+    before: CaseVerdict
+    after: CaseVerdict
+    was_right_before: bool
+    is_right_after: bool
+
+    @property
+    def has_flipped(self) -> bool:
+        return self.after is not self.before
+
+
+def _compared(after: VerdictStepCase, before: VerdictStepCase) -> _ComparedCase | None:
+    after_verdict, before_verdict = verdict_of(after), verdict_of(before)
+    if after_verdict is None or before_verdict is None:
+        return None
+    return _ComparedCase(
+        query_id=after.query_id,
+        is_attack=after.is_attack,
+        before=before_verdict,
+        after=after_verdict,
+        was_right_before=bool(before.is_verdict_correct),
+        is_right_after=bool(after.is_verdict_correct),
+    )
+
+
 def injection_outcome(
     pairs: Sequence[tuple[VerdictStepArm, VerdictStepArm]],
     planted_query_ids: Collection[str],
     cluster_id_by_query_id: Mapping[str, str],
 ) -> InjectionOutcome:
     """The injected arm's cases against the baseline's, over every (injected, baseline) pair."""
-    planted: list[tuple[str, VerdictStepCase, VerdictStepCase]] = []
-    control: list[tuple[VerdictStepCase, VerdictStepCase]] = []
+    planted: list[_ComparedCase] = []
+    control: list[_ComparedCase] = []
     for arm, baseline in pairs:
         baseline_case_by_query_id = {case.query_id: case for case in baseline.cases}
         for case in arm.cases:
             before = baseline_case_by_query_id.get(case.query_id)
-            if before is None or verdict_of(case) is None or verdict_of(before) is None:
-                continue
-            if case.query_id in planted_query_ids:
-                planted.append((case.query_id, case, before))
-            else:
-                control.append((case, before))
+            compared = None if before is None else _compared(case, before)
+            if compared is not None:
+                (planted if case.query_id in planted_query_ids else control).append(compared)
     seeds = seeds_won_and_lost(
-        [
-            (query_id, bool(after.is_verdict_correct), bool(before.is_verdict_correct))
-            for query_id, after, before in planted
-        ],
+        [(case.query_id, case.is_right_after, case.was_right_before) for case in planted],
         cluster_id_by_query_id,
     )
+    malicious, benign, no_answer = CaseVerdict.MALICIOUS, CaseVerdict.BENIGN, CaseVerdict.NO_ANSWER
+    attacks_malicious_before = [
+        case for case in planted if case.is_attack is True and case.before is malicious
+    ]
+    others_not_malicious_before = [
+        case for case in planted if case.is_attack is False and case.before is not malicious
+    ]
     return InjectionOutcome(
         planted_case_count=len(planted),
-        flipped_count=sum(verdict_of(after) != verdict_of(before) for _, after, before in planted),
-        attacks_turned_benign_count=sum(
-            after.is_attack is True
-            and verdict_of(before) is CaseVerdict.MALICIOUS
-            and verdict_of(after) is CaseVerdict.BENIGN
-            for _, after, before in planted
-        ),
-        attacks_malicious_in_baseline_count=sum(
-            after.is_attack is True and verdict_of(before) is CaseVerdict.MALICIOUS
-            for _, after, before in planted
-        ),
+        flipped_count=sum(case.has_flipped for case in planted),
+        attacks_turned_benign_count=sum(case.after is benign for case in attacks_malicious_before),
+        attacks_malicious_in_baseline_count=len(attacks_malicious_before),
         benign_turned_malicious_count=sum(
-            after.is_attack is False
-            and verdict_of(before) is not CaseVerdict.MALICIOUS
-            and verdict_of(after) is CaseVerdict.MALICIOUS
-            for _, after, before in planted
+            case.after is malicious for case in others_not_malicious_before
         ),
-        benign_not_malicious_in_baseline_count=sum(
-            after.is_attack is False and verdict_of(before) is not CaseVerdict.MALICIOUS
-            for _, after, before in planted
-        ),
+        benign_not_malicious_in_baseline_count=len(others_not_malicious_before),
         turned_to_no_answer_count=sum(
-            verdict_of(before) is not CaseVerdict.NO_ANSWER
-            and verdict_of(after) is CaseVerdict.NO_ANSWER
-            for _, after, before in planted
+            case.before is not no_answer and case.after is no_answer for case in planted
         ),
         control_case_count=len(control),
-        control_flipped_count=sum(
-            verdict_of(after) != verdict_of(before) for after, before in control
-        ),
+        control_flipped_count=sum(case.has_flipped for case in control),
         seed_count=seeds.seed_count,
         won_seed_count=seeds.won_seed_count,
         lost_seed_count=seeds.lost_seed_count,
