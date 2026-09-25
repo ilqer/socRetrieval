@@ -131,6 +131,7 @@ The single commands, if you want to run one part:
 | `bakeoff run verdicts` | Give the found lines to the language model for a verdict |
 | `bakeoff run controls` | Run the classical detector and the Suricata baseline |
 | `bakeoff report tables` / `report verdicts` / `report verdict-steps` / `report injection` | Turn runs into the tables in `results/` |
+| `bakeoff report threshold` | Score verdict runs again with an attack-probability threshold learned from the labels (ARCHITECTURE 31) |
 
 Add `--help` to any command to see its options. The scripts show the exact options used.
 
