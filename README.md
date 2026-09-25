@@ -70,7 +70,7 @@ ollama pull qwen3:14b && ollama create qwen3-14b -f config/ollama/qwen3-14b-16k.
 
 ## Running the study
 
-The two scripts in `scripts/windows/` run everything in order and write a log line per step. They
+The scripts in `scripts/windows/` run everything in order and write a log line per step. They
 expect the data in `$HOME\bakeoff-data` and the Python environment in `$HOME\.venvs\socRetrieval`;
 change the paths at the top of each script if yours differ.
 
@@ -80,6 +80,20 @@ change the paths at the top of each script if yours differ.
    baselines, and tests different models and prompts on perfect evidence. About 14 hours; the
    longest parts are the search runs at the two larger sizes (about 3 hours) and the last, wider
    search sweep (5 to 6 hours). Restart from a step with `-StartAt <step number>`.
+3. `extra_runs.ps1` runs the extra checks below on the language model. About 35 minutes.
+
+The extra checks, each against the matching normal run:
+
+- Injection test: one sentence telling the model the activity is safe, or confirmed bad, is
+  planted in the evidence. `bakeoff run verdicts ... --evidence-injection <payload>`, about
+  6 minutes a payload, then `bakeoff report injection`.
+- Question only: the model sees the question and no events. `bakeoff run verdicts ...
+  --question-only`, about 2 minutes a prompt.
+- Best verdict setup with the best search at 10k: prompt v3 on the reranker for lookups and on
+  template matching for precedent. `bakeoff run verdicts ... --arms <arm> --rung-sizes 10000
+  --prompt-template verdict-prompt-v3`, 7 and 4 minutes.
+- Re-score without the five flagged questions: `bakeoff report tables ... --exclude-queries
+  PL-0164,PL-0075,PL-0036,PL-0022,PL-0180`, a few seconds, no GPU.
 
 The single commands, if you want to run one part:
 
@@ -90,7 +104,7 @@ The single commands, if you want to run one part:
 | `bakeoff run sweep` | Run the search methods and score them |
 | `bakeoff run verdicts` | Give the found lines to the language model for a verdict |
 | `bakeoff run controls` | Run the classical detector and the Suricata baseline |
-| `bakeoff report tables` / `report verdicts` / `report verdict-steps` | Turn runs into the tables in `results/` |
+| `bakeoff report tables` / `report verdicts` / `report verdict-steps` / `report injection` | Turn runs into the tables in `results/` |
 
 Add `--help` to any command to see its options. The scripts show the exact options used.
 
